@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AegisFP — Anti-Fingerprint Shield</title>
+    <link rel="stylesheet" href="common.css" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup-shell" id="popupRoot">
+      <header class="popup-header">
+        <div class="brand">
+          <img class="brand-icon" src="../../icons/icon48.png" alt="AegisFP" />
+          <div>
+            <h1 class="brand-title">AegisFP</h1>
+            <div class="brand-sub">Anti-Fingerprint Shield</div>
+          </div>
+        </div>
+        <div class="header-controls">
+          <span class="status-badge active" id="globalStatusBadge">
+            <span class="status-dot"></span>
+            <span id="globalStatusText">Activo</span>
+          </span>
+          <label class="switch" title="Activar o pausar protección global">
+            <input type="checkbox" id="globalToggle" checked />
+            <span class="switch-track"></span>
+          </label>
+        </div>
+      </header>
+
+      <section class="card keep-bright" aria-label="Sitio actual">
+        <div class="site-row">
+          <div class="site-meta">
+            <div class="site-host" id="siteHost">Cargando...</div>
+            <div class="site-sub">
+              <span class="status-badge active" id="siteStatusBadge">
+                <span class="status-dot"></span>
+                <span id="siteStatusText">Escudo activo</span>
+              </span>
+            </div>
+          </div>
+          <button type="button" class="btn btn-secondary" id="whitelistBtn">
+            Excepción
+          </button>
+        </div>
+        <div class="reload-banner hidden" id="reloadBanner">
+          <span>Recarga para aplicar el cambio sin trazas</span>
+          <button type="button" class="btn btn-primary" id="reloadTabBtn">Recargar</button>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Nivel de protección">
+        <div class="section-label">
+          <span>Perfil de protección</span>
+          <span class="custom-hint hidden" id="customBadge">Personalizado</span>
+        </div>
+        <div class="segmented" role="radiogroup" aria-label="Seleccionar perfil">
+          <button type="button" class="segmented-btn" data-profile="subtle" id="profSubtle">Discreto</button>
+          <button type="button" class="segmented-btn active" data-profile="balanced" id="profBalanced">Equilibrado</button>
+          <button type="button" class="segmented-btn" data-profile="strict" id="profStrict">Estricto</button>
+        </div>
+        <p class="profile-summary" id="profileSummary">
+          Protección integral e indetectable para navegación diaria sin romper sitios ni videollamadas.
+        </p>
+      </section>
+
+      <section class="card" aria-label="Identidad de sesión">
+        <div class="identity-row">
+          <div class="seed-display">
+            <span class="seed-label">Semilla determinista de sesión</span>
+            <span class="seed-value mono" id="seedShort">---- ---- ----</span>
+          </div>
+          <button type="button" class="btn btn-secondary" id="rotateSeedBtn" title="Generar nueva identidad criptográfica">
+            <svg class="spin-icon" id="rotateIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+            Rotar
+          </button>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Actividad en esta pestaña">
+        <div class="section-label">
+          <span>Sondas neutralizadas (pestaña)</span>
+          <span class="mono" id="totalProbes">0</span>
+        </div>
+        <div class="vector-list" id="vectorList"></div>
+        <div class="empty-telemetry" id="emptyTelemetry">
+          Sin sondas de fingerprinting detectadas aún en esta pestaña.
+        </div>
+      </section>
+
+      <footer class="popup-footer">
+        <button type="button" class="footer-link" id="openOptionsBtn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+          </svg>
+          Configuración avanzada
+        </button>
+        <button type="button" class="footer-link" id="openDiagBtn">
+          Diagnóstico
+        </button>
+      </footer>
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

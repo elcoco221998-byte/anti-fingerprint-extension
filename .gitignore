@@ -1,0 +1,8 @@
+node_modules/
+_metadata/
+.DS_Store
+*.log
+*.zip
+*.crx
+*.pem
+.chrome-test-profile/

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141B22"/>
+      <stop offset="100%" stop-color="#0B0F13"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="55%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="inner" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0F171E"/>
+      <stop offset="100%" stop-color="#0A1015"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" stroke="#1F2B36" stroke-width="3"/>
+  <path d="M64 19 L100 33 V62 C100 86.5 84.8 104.2 64 111 C43.2 104.2 28 86.5 28 62 V33 L64 19 Z" fill="url(#shield)"/>
+  <path d="M64 27 L92 38.2 V61.5 C92 81.4 79.9 95.8 64 101.8 C48.1 95.8 36 81.4 36 61.5 V38.2 L64 27 Z" fill="url(#inner)"/>
+  <g fill="none" stroke="#34D399" stroke-width="4.2" stroke-linecap="round">
+    <path d="M51 56 C51 48.2 56.8 43 64 43 C71.2 43 77 48.2 77 56 C77 65.5 75.5 72.5 71 79.5"/>
+    <path d="M57 57 C57 52.8 60.1 49.5 64 49.5 C67.9 49.5 71 52.8 71 57 C71 65 68.8 72.2 64 81.5"/>
+    <path d="M64 56.5 C64 64 61.5 70.5 56.8 77.5"/>
+    <path d="M51.5 64.5 C51.2 68.8 49.8 72.2 48 75"/>
+  </g>
+  <line x1="45" y1="84" x2="83" y2="46" stroke="#0B0F13" stroke-width="7.5" stroke-linecap="round"/>
+  <line x1="45" y1="84" x2="83" y2="46" stroke="#6EE7B7" stroke-width="3.6" stroke-linecap="round"/>
+</svg>

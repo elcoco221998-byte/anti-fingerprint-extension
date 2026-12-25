@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>AegisFP Stealth Audit Fixture</title>
+  </head>
+  <body>
+    <div id="probeBox" style="font-family: sans-serif; font-size: 16px; width: 180.5px; padding: 6px;">
+      The quick brown fox jumps over 1234567890
+    </div>
+    <script>
+      window.__runStealthAudit = async function () {
+        const results = { checks: {}, metrics: {}, errors: [] };
+
+        function safe(name, fn) {
+          try {
+            results.checks[name] = fn();
+          } catch (err) {
+            results.checks[name] = false;
+            results.errors.push(`${name}: ${err && err.message ? err.message : String(err)}`);
+          }
+        }
+
+        // 1. Zero leaked globals & zero injected <script> DOM traces
+        safe('noBootGlobal', () => !('__aegis_boot__' in window));
+        safe('noInjectedScriptTags', () => document.querySelectorAll('script').length === 1);
+
+        // 2. V8 Stealth / CreepJS lie checks on patched functions & getters
+        const fns = [
+          ['toString', Function.prototype.toString],
+          ['toDataURL', HTMLCanvasElement.prototype.toDataURL],
+          ['toBlob', HTMLCanvasElement.prototype.toBlob],
+          ['getImageData', CanvasRenderingContext2D.prototype.getImageData],
+          ['glGetParameter', WebGLRenderingContext.prototype.getParameter],
+          ['getChannelData', AudioBuffer.prototype.getChannelData],
+          ['getBoundingClientRect', Element.prototype.getBoundingClientRect],
+          ['hwGet', Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get],
+          ['iframeCWGet', Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get],
+        ];
+
+        safe('allNativeToString', () => fns.every(([, fn]) => /\[native code\]/.test(fn.toString())));
+        safe('allNoPrototype', () => fns.every(([, fn]) => !('prototype' in fn)));
+        safe('allNotConstructors', () =>
+          fns.every(([, fn]) => {
+            try { new fn(); return false; } catch (e) { return e instanceof TypeError; }
+          })
+        );
+        safe('allCyclicProtoThrows', () =>
+          fns.every(([, fn]) => {
+            try { Object.setPrototypeOf(fn, fn); return false; } catch (e) { return e instanceof TypeError && /Cyclic/.test(e.message); }
+          })
+        );
+        safe('allCyclicNestedProtoThrows', () =>
+          fns.every(([, fn]) => {
+            try { Object.setPrototypeOf(fn, Object.create(fn)); return false; } catch (e) { return e instanceof TypeError && /Cyclic/.test(e.message); }
+          })
+        );
+        safe('illegalInvocationThrows', () => {
+          const hwGet = Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get;
+          try { hwGet.call({}); return false; } catch (e) { return e instanceof TypeError; }
+        });
+        safe('toStringBadThisThrows', () => {
+          try { Function.prototype.toString.call({}); return false; } catch (e) { return e instanceof TypeError; }
+        });
+
+        // 3. Canvas 2D: solid canary passes, rich text/gradient deterministic
+        safe('canvasSolidCanaryUntouched', () => {
+          const c = document.createElement('canvas');
+          c.width = 24;
+          c.height = 24;
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = 'rgb(180, 50, 90)';
+          ctx.fillRect(0, 0, 24, 24);
+          const d = ctx.getImageData(0, 0, 24, 24).data;
+          for (let i = 0; i < d.length; i += 4) {
+            if (d[i] !== 180 || d[i + 1] !== 50 || d[i + 2] !== 90 || d[i + 3] !== 255) return false;
+          }
+          return true;
+        });
+
+        safe('canvasRichDeterministic', () => {
+          const c = document.createElement('canvas');
+          c.width = 220;
+          c.height = 60;
+          const ctx = c.getContext('2d');
+          const grad = ctx.createLinearGradient(0, 0, 220, 60);
+          grad.addColorStop(0, '#ff4d4d');
+          grad.addColorStop(1, '#10b981');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, 220, 60);
+          ctx.fillStyle = '#0f172a';
+          ctx.font = '18px Arial';
+          ctx.fillText('AegisFP Canvas Probe 123', 10, 36);
+          const u1 = c.toDataURL();
+          const u2 = c.toDataURL();
+          results.metrics.canvasHashLen = u1.length;
+          results.metrics.canvasSample = u1.slice(-64);
+          return u1 === u2 && u1.startsWith('data:image/png;base64,');
+        });
+
+        // 4. WebGL coherent GPU profile (if WebGL context available)
+        safe('webglCheck', () => {
+          const c = document.createElement('canvas');
+          const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+          if (!gl) {
+            results.metrics.webglAvailable = false;
+            return true; // Headless without GPU may not have WebGL
+          }
+          results.metrics.webglAvailable = true;
+          const ext = gl.getExtension('WEBGL_debug_renderer_info');
+          if (!ext) return true;
+          const vendor = gl.getParameter(ext.UNMASKED_VENDOR_WEBGL);
+          const renderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+          results.metrics.webglVendor = vendor;
+          results.metrics.webglRenderer = renderer;
+          return typeof vendor === 'string' && typeof renderer === 'string' && renderer.length > 5;
+        });
+
+        // 5. AudioContext deterministic
+        try {
+          const ac = new OfflineAudioContext(1, 1024, 44100);
+          const osc = ac.createOscillator();
+          osc.type = 'triangle';
+          osc.frequency.value = 1000;
+          osc.connect(ac.destination);
+          osc.start(0);
+          const rendered = await ac.startRendering();
+          const a1 = Array.from(rendered.getChannelData(0));
+          const a2 = Array.from(rendered.getChannelData(0));
+          results.checks.audioDeterministic = a1.length === 1024 && a1.every((v, i) => v === a2[i]);
+          results.metrics.audioSum = a1.reduce((acc, v) => acc + Math.abs(v), 0).toFixed(8);
+        } catch (err) {
+          results.checks.audioDeterministic = false;
+          results.errors.push('audio: ' + err.message);
+        }
+
+        // 6. DOMRect & DOMRectList invariants
+        safe('domRectInvariants', () => {
+          const box = document.getElementById('probeBox');
+          const r = box.getBoundingClientRect();
+          const list = box.getClientRects();
+          results.metrics.rectWidth = r.width;
+          return (
+            r instanceof DOMRect &&
+            Math.abs((r.left + r.width) - r.right) < 1e-9 &&
+            Math.abs((r.top + r.height) - r.bottom) < 1e-9 &&
+            list instanceof DOMRectList &&
+            list.length >= 1 &&
+            list[0] instanceof DOMRect
+          );
+        });
+
+        // 7. Hardware & Screen
+        safe('hardwareBuckets', () => {
+          results.metrics.hardwareConcurrency = navigator.hardwareConcurrency;
+          results.metrics.deviceMemory = navigator.deviceMemory;
+          results.metrics.colorDepth = screen.colorDepth;
+          return (
+            [4, 8].includes(navigator.hardwareConcurrency) &&
+            (navigator.deviceMemory === undefined || [4, 8].includes(navigator.deviceMemory)) &&
+            screen.colorDepth === 24
+          );
+        });
+
+        // 8. Synchronous about:blank Iframe consistency + cross-realm toString stealth!
+        safe('iframeConsistencyAndStealth', () => {
+          const iframe = document.createElement('iframe');
+          document.body.appendChild(iframe);
+          const iw = iframe.contentWindow;
+          const sameHW = iw.navigator.hardwareConcurrency === navigator.hardwareConcurrency;
+          const sameMem = iw.navigator.deviceMemory === navigator.deviceMemory;
+          const crossRealmToString1 = /\[native code\]/.test(
+            window.Function.prototype.toString.call(iw.HTMLCanvasElement.prototype.toDataURL)
+          );
+          const crossRealmToString2 = /\[native code\]/.test(
+            iw.Function.prototype.toString.call(window.HTMLCanvasElement.prototype.toDataURL)
+          );
+          iframe.remove();
+          return sameHW && sameMem && crossRealmToString1 && crossRealmToString2;
+        });
+
+        // 9. Blob Worker hardwareConcurrency coherence + Worker constructor stealth!
+        safe('workerConstructorStealth', () => {
+          const isNativeStr = /\[native code\]/.test(window.Worker.toString());
+          const hasProto = window.Worker.prototype && window.Worker.prototype.constructor === window.Worker;
+          let cyclicThrows = false;
+          try { Object.setPrototypeOf(window.Worker, window.Worker); } catch (e) { cyclicThrows = e instanceof TypeError; }
+          let noNewThrows = false;
+          try { window.Worker('blob:test'); } catch (e) { noNewThrows = e instanceof TypeError; }
+          return isNativeStr && hasProto && cyclicThrows && noNewThrows;
+        });
+
+        try {
+          const blob = new Blob([
+            'postMessage({ cores: navigator.hardwareConcurrency, mem: navigator.deviceMemory, ts: Function.prototype.toString.call(Object.getOwnPropertyDescriptor(WorkerNavigator.prototype, "hardwareConcurrency").get) });'
+          ], { type: 'application/javascript' });
+          const url = URL.createObjectURL(blob);
+          const w = new Worker(url);
+          const workerData = await new Promise((resolve, reject) => {
+            const t = setTimeout(() => reject(new Error('Worker timeout')), 4000);
+            w.onmessage = (e) => { clearTimeout(t); resolve(e.data); };
+            w.onerror = (e) => { clearTimeout(t); reject(new Error(e.message || 'Worker error')); };
+          });
+          w.terminate();
+          URL.revokeObjectURL(url);
+          results.metrics.workerCores = workerData.cores;
+          results.metrics.workerMem = workerData.mem;
+          results.checks.blobWorkerCoherence =
+            workerData.cores === navigator.hardwareConcurrency &&
+            workerData.mem === navigator.deviceMemory &&
+            /\[native code\]/.test(workerData.ts);
+        } catch (err) {
+          results.checks.blobWorkerCoherence = false;
+          results.errors.push('worker: ' + err.message);
+        }
+
+        return results;
+      };
+    </script>
+  </body>
+</html>

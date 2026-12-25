@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Configuración avanzada, lista blanca, identidad criptográfica y diagnóstico de AegisFP Anti-Fingerprint Shield." />
+    <title>AegisFP — Configuración avanzada</title>
+    <link rel="stylesheet" href="common.css" />
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <div class="app-layout">
+      <aside class="sidebar">
+        <div class="sidebar-brand">
+          <img src="../../icons/icon48.png" alt="AegisFP" />
+          <div>
+            <h1>AegisFP</h1>
+            <span>Anti-Fingerprint Shield</span>
+          </div>
+        </div>
+
+        <nav class="nav-list" aria-label="Secciones de configuración">
+          <button type="button" class="nav-item active" data-section="shields">Escudos y red</button>
+          <button type="button" class="nav-item" data-section="sites">Sitios y lista blanca</button>
+          <button type="button" class="nav-item" data-section="identity">Identidad y respaldo</button>
+          <button type="button" class="nav-item" data-section="diagnostics">Diagnóstico y registro</button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <span class="mono" id="sidebarVersion">v2.0.0 · MV3</span>
+          <span>100% local · Sin telemetría externa</span>
+        </div>
+      </aside>
+
+      <main class="content">
+        <!-- SECTION: SHIELDS -->
+        <section id="section-shields">
+          <header class="page-header">
+            <h2>Escudos y protección de red</h2>
+            <p>Ajusta el perfil base o personaliza individualmente cada vector anti-fingerprinting.</p>
+          </header>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Perfil rápido</h3>
+                <p class="panel-desc" id="optProfileSummary">Selecciona un ajuste predefinido optimizado para sigilo y estabilidad.</p>
+              </div>
+              <span class="status-badge active" id="optProfileBadge">Equilibrado</span>
+            </div>
+            <div class="segmented" role="radiogroup" aria-label="Perfil rápido">
+              <button type="button" class="segmented-btn" data-opt-profile="subtle">Discreto</button>
+              <button type="button" class="segmented-btn active" data-opt-profile="balanced">Equilibrado</button>
+              <button type="button" class="segmented-btn" data-opt-profile="strict">Estricto</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Módulos de escudo en página</h3>
+                <p class="panel-desc">Todos los hooks usan enmascaramiento nativo V8 y ruido determinista por origen.</p>
+              </div>
+            </div>
+            <div class="setting-list" id="moduleList"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Red, WebRTC y preferencias</h3>
+                <p class="panel-desc">Protecciones nativas a nivel de navegador sin sobrecarga en JavaScript.</p>
+              </div>
+            </div>
+            <div class="setting-list">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Política nativa de IP WebRTC</div>
+                  <div class="setting-desc">Usa la API nativa de privacidad de Chrome para bloquear fugas de IP local (LAN).</div>
+                </div>
+                <select class="select-input" id="webrtcPolicySelect" aria-label="Política WebRTC">
+                  <option value="default_public_interface_only">Solo interfaz pública (recomendado)</option>
+                  <option value="disable_non_proxied_udp">Bloquear UDP no proxied (máximo sigilo)</option>
+                  <option value="default">Predeterminada de Chrome (sin filtro)</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Reducir cabeceras Client Hints (HTTP)</div>
+                  <div class="setting-desc">Elimina cabeceras de alta entropía (modelo, versión exacta, arquitectura, Device-Memory) manteniendo compatibilidad básica.</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="stripClientHintsToggle" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Enviar señal Global Privacy Control (Sec-GPC: 1)</div>
+                  <div class="setting-desc">Indica a los sitios web tu preferencia de no venta ni intercambio de datos.</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="sendGpcToggle" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Mostrar contador en el icono</div>
+                  <div class="setting-desc">Muestra el número de sondas de fingerprinting neutralizadas en la pestaña actual.</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="showBadgeToggle" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Registrar actividad localmente</div>
+                  <div class="setting-desc">Guarda los últimos 200 eventos detectados en almacenamiento local del navegador.</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="logEnabledToggle" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION: SITES & WHITELIST -->
+        <section id="section-sites" class="hidden">
+          <header class="page-header">
+            <h2>Sitios y lista blanca</h2>
+            <p>Los dominios en lista blanca se excluyen mediante <code>excludeMatches</code> nativo de Chrome: 0% de código inyectado.</p>
+          </header>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Lista blanca (excepciones completas)</h3>
+                <p class="panel-desc">Incluye automáticamente subdominios (ej. añadir <code>figma.com</code> cubre <code>www.figma.com</code>).</p>
+              </div>
+            </div>
+            <form class="input-row" id="whitelistForm">
+              <input type="text" class="text-input" id="whitelistInput" placeholder="ej. banco.com o meet.google.com" autocomplete="off" />
+              <button type="submit" class="btn btn-primary">Añadir dominio</button>
+            </form>
+            <div class="domain-list" id="whitelistContainer"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Perfil específico por dominio</h3>
+                <p class="panel-desc">Asigna un perfil distinto (Discreto, Equilibrado o Estricto) a dominios concretos.</p>
+              </div>
+            </div>
+            <form class="input-row" id="siteProfileForm">
+              <input type="text" class="text-input" id="siteProfileDomain" placeholder="ej. docs.google.com" autocomplete="off" />
+              <select class="select-input" id="siteProfileSelect" aria-label="Perfil para el dominio">
+                <option value="subtle">Discreto</option>
+                <option value="balanced">Equilibrado</option>
+                <option value="strict">Estricto</option>
+              </select>
+              <button type="submit" class="btn btn-secondary">Guardar regla</button>
+            </form>
+            <div class="domain-list" id="siteProfileContainer"></div>
+          </div>
+        </section>
+
+        <!-- SECTION: IDENTITY & BACKUP -->
+        <section id="section-identity" class="hidden">
+          <header class="page-header">
+            <h2>Identidad criptográfica y respaldo</h2>
+            <p>La semilla maestra genera huellas coherentes por origen y completamente desvinculables entre sitios distintos.</p>
+          </header>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Semilla activa (256-bit)</h3>
+                <p class="panel-desc">Rotar la semilla genera inmediatamente una nueva identidad determinista en todos los sitios.</p>
+              </div>
+            </div>
+            <div class="seed-box">
+              <span class="seed-full mono" id="optSeedFull">Cargando...</span>
+              <button type="button" class="btn btn-primary" id="optRotateSeedBtn">Rotar semilla</button>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name">Política de rotación automática</div>
+                <div class="setting-desc">Define cuándo se renueva automáticamente tu semilla maestra.</div>
+              </div>
+              <select class="select-input" id="seedRotationSelect" aria-label="Política de rotación de semilla">
+                <option value="session">Por sesión del navegador (recomendado)</option>
+                <option value="daily">Cada 24 horas (diaria)</option>
+                <option value="manual">Manual (persistente hasta rotar)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Exportar, importar o restablecer</h3>
+                <p class="panel-desc">Guarda tu lista blanca, perfiles y módulos en formato JSON.</p>
+              </div>
+            </div>
+            <div class="button-group">
+              <button type="button" class="btn btn-secondary" id="exportConfigBtn">Exportar configuración JSON</button>
+              <button type="button" class="btn btn-secondary" id="importConfigBtn">Importar JSON</button>
+              <button type="button" class="btn btn-danger" id="resetConfigBtn">Restablecer valores</button>
+              <input type="file" id="importFileInput" accept="application/json,.json" class="hidden" />
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION: DIAGNOSTICS & LOGS -->
+        <section id="section-diagnostics" class="hidden">
+          <header class="page-header">
+            <h2>Diagnóstico de sistema y registro</h2>
+            <p>Verifica en tiempo real el estado de los escudos MV3 y audita intentos de fingerprinting recientes.</p>
+          </header>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Estado del motor Manifest V3</h3>
+                <p class="panel-desc">Comprobación directa contra las APIs de Chrome Scripting, Privacy y DeclarativeNetRequest.</p>
+              </div>
+              <button type="button" class="btn btn-secondary" id="refreshDiagBtn">Actualizar</button>
+            </div>
+            <div class="diag-grid" id="diagGrid"></div>
+            <div>
+              <div class="diag-label">Herramientas externas recomendadas para auditar tu huella</div>
+              <div class="test-links">
+                <a class="test-link" href="https://abrahamjuliot.github.io/creepjs/" target="_blank" rel="noopener noreferrer">CreepJS</a>
+                <a class="test-link" href="https://browserleaks.com/canvas" target="_blank" rel="noopener noreferrer">BrowserLeaks Canvas</a>
+                <a class="test-link" href="https://browserleaks.com/webgl" target="_blank" rel="noopener noreferrer">BrowserLeaks WebGL</a>
+                <a class="test-link" href="https://browserleaks.com/webrtc" target="_blank" rel="noopener noreferrer">BrowserLeaks WebRTC</a>
+                <a class="test-link" href="https://coveryourtracks.eff.org/" target="_blank" rel="noopener noreferrer">EFF Cover Your Tracks</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Registro local de sondas neutralizadas</h3>
+                <p class="panel-desc">Últimos eventos agrupados por dominio y vector.</p>
+              </div>
+              <div class="button-group">
+                <button type="button" class="btn btn-secondary" id="refreshLogsBtn">Actualizar</button>
+                <button type="button" class="btn btn-danger" id="clearLogsBtn">Limpiar</button>
+              </div>
+            </div>
+            <div class="input-row">
+              <input type="text" class="text-input" id="logFilterInput" placeholder="Filtrar por dominio..." />
+            </div>
+            <div class="log-table-wrap">
+              <table class="log-table">
+                <thead>
+                  <tr>
+                    <th>Hora</th>
+                    <th>Dominio</th>
+                    <th>Vectores neutralizados</th>
+                    <th>Total</th>
+                  </tr>
+                </thead>
+                <tbody id="logTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

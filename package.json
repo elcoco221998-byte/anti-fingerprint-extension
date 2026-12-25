@@ -1,0 +1,16 @@
+{
+  "name": "aegisfp-anti-fingerprint-extension",
+  "version": "2.0.0",
+  "description": "Stealth, deterministic, zero-breakage Chrome Manifest V3 anti-fingerprinting extension",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/unit.test.js",
+    "test:e2e": "node tests/chrome-e2e.test.js",
+    "test:all": "npm run test && npm run test:e2e"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT"
+}
