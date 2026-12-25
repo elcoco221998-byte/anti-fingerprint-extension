@@ -137,6 +137,7 @@
             enabled: response.enabled,
             profile: response.profile,
             deviceSlot: response.deviceSlot,
+            seedEpoch: response.seedEpoch,
             region: response.region,
             modules: response.modules,
             seed: response.seed,

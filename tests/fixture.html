@@ -22,7 +22,7 @@
         }
 
         // 1. Zero leaked globals & zero injected <script> DOM traces
-        safe('noBootOrSlotGlobal', () => !('__aegis_boot__' in window) && !('__aegis_slot__' in window));
+        safe('noBootOrSlotGlobal', () => !('__aegis_boot__' in window) && !('__aegis_slot__' in window) && !('__aegis_epoch__' in window));
         safe('noInjectedScriptTags', () => document.querySelectorAll('script').length === 1);
 
         // 2. V8 Stealth / CreepJS lie checks on patched functions & getters
@@ -31,6 +31,8 @@
           ['toDataURL', HTMLCanvasElement.prototype.toDataURL],
           ['toBlob', HTMLCanvasElement.prototype.toBlob],
           ['getImageData', CanvasRenderingContext2D.prototype.getImageData],
+          ['putImageData', CanvasRenderingContext2D.prototype.putImageData],
+          ['fillText', CanvasRenderingContext2D.prototype.fillText],
           ['measureText', CanvasRenderingContext2D.prototype.measureText],
           ['textWidthGet', Object.getOwnPropertyDescriptor(TextMetrics.prototype, 'width').get],
           ['glGetParameter', WebGLRenderingContext.prototype.getParameter],
@@ -46,8 +48,12 @@
           ['elAppend', Element.prototype.append],
           ['insertAdjacentElement', Element.prototype.insertAdjacentElement],
           ['insertAdjacentHTML', Element.prototype.insertAdjacentHTML],
+          ['innerHTMLSet', Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML').set],
           ['tzOffset', Date.prototype.getTimezoneOffset],
         ];
+        if (window.NavigatorUAData && NavigatorUAData.prototype.getHighEntropyValues) {
+          fns.push(['uaHighEntropy', NavigatorUAData.prototype.getHighEntropyValues]);
+        }
 
         safe('allNativeToString', () => fns.every(([, fn]) => /\[native code\]/.test(fn.toString())));
         safe('allNoPrototype', () => fns.every(([, fn]) => !('prototype' in fn)));
@@ -401,8 +407,115 @@
             window.Function.prototype.toString.call(sw.HTMLCanvasElement.prototype.toDataURL)
           );
           sb.remove();
-          return mainUrl === swUrl && swNative;
+
+          // Also test innerHTML injection of a sandboxed iframe into an already-mounted div
+          const hostDiv = document.createElement('div');
+          document.body.appendChild(hostDiv);
+          hostDiv.innerHTML = '<iframe sandbox="allow-same-origin"></iframe>';
+          const sw2 = window[window.length - 1];
+          const sw2Url = drawProbe(sw2.document);
+          hostDiv.remove();
+
+          return mainUrl === swUrl && mainUrl === sw2Url && swNative;
         });
+
+        // 11c. Canvas putImageData synthetic canary MUST return 0-byte diff (zero noise on JS-written pixels)
+        safe('canvasPutImageDataCanarySafe', () => {
+          const c = document.createElement('canvas');
+          c.width = 40;
+          c.height = 20;
+          const ctx = c.getContext('2d');
+          const img = ctx.createImageData(40, 20);
+          for (let y = 0; y < 20; y++) {
+            for (let x = 0; x < 40; x++) {
+              const i = (y * 40 + x) * 4;
+              img.data[i] = (x & 1) ? 255 : 0;
+              img.data[i + 1] = 0;
+              img.data[i + 2] = (y & 1) ? 255 : 0;
+              img.data[i + 3] = 40 + ((x * 5 + y * 3) % 180);
+            }
+          }
+          const origCopy = new Uint8ClampedArray(img.data);
+          ctx.putImageData(img, 0, 0);
+          const back = ctx.getImageData(0, 0, 40, 20).data;
+          for (let i = 0; i < origCopy.length; i++) {
+            if (back[i] !== origCopy[i]) return false;
+          }
+          return true;
+        });
+
+        // 11d. Exact BrowserScan Text (240x60) & Geometry (122x110) scenes: stability + Image reload (r0) + DOM vs OffscreenCanvas (e0)
+        try {
+          function drawBsText(c, ctx) {
+            c.width = 240; c.height = 60;
+            ctx.textBaseline = 'alphabetic';
+            ctx.fillStyle = '#f60';
+            ctx.fillRect(100, 1, 62, 20);
+            ctx.fillStyle = '#069';
+            ctx.font = '11pt "Times New Roman"';
+            ctx.fillText('Cwm fjordbank gly 😃', 2, 15);
+            ctx.fillStyle = 'rgba(102, 204, 0, 0.2)';
+            ctx.font = '18pt Arial';
+            ctx.fillText('Cwm fjordbank gly 😃', 4, 45);
+          }
+          function drawBsGeo(c, ctx) {
+            c.width = 122; c.height = 110;
+            ctx.globalCompositeOperation = 'multiply';
+            ctx.fillStyle = '#f2f'; ctx.beginPath(); ctx.arc(40, 40, 40, 0, Math.PI * 2, true); ctx.closePath(); ctx.fill();
+            ctx.fillStyle = '#2ff'; ctx.beginPath(); ctx.arc(80, 40, 40, 0, Math.PI * 2, true); ctx.closePath(); ctx.fill();
+            ctx.fillStyle = '#ff2'; ctx.beginPath(); ctx.arc(60, 80, 40, 0, Math.PI * 2, true); ctx.closePath(); ctx.fill();
+            ctx.fillStyle = '#f9c'; ctx.arc(60, 60, 60, 0, Math.PI * 2, true); ctx.arc(60, 60, 20, 0, Math.PI * 2, true); ctx.fill('evenodd');
+          }
+          async function checkBsScene(drawFn) {
+            const c1 = document.createElement('canvas');
+            const ctx1 = c1.getContext('2d');
+            drawFn(c1, ctx1);
+            const d1 = ctx1.getImageData(0, 0, c1.width, c1.height).data;
+            const u1 = c1.toDataURL();
+            const u2 = c1.toDataURL();
+            if (u1 !== u2) return false;
+
+            const img = new Image();
+            await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = u1; });
+            const c2 = document.createElement('canvas');
+            c2.width = c1.width; c2.height = c1.height;
+            const ctx2 = c2.getContext('2d');
+            ctx2.drawImage(img, 0, 0);
+            const d2 = ctx2.getImageData(0, 0, c2.width, c2.height).data;
+            if (c2.toDataURL() !== u1) return false;
+            for (let i = 0; i < d1.length; i++) if (d1[i] !== d2[i]) return false;
+
+            const oc = new OffscreenCanvas(c1.width, c1.height);
+            const octx = oc.getContext('2d');
+            drawFn(oc, octx);
+            const od = octx.getImageData(0, 0, oc.width, oc.height).data;
+            for (let i = 0; i < d1.length; i++) if (d1[i] !== od[i]) return false;
+            const ob = await oc.convertToBlob();
+            const obUrl = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(ob); });
+            return obUrl === u1;
+          }
+          results.checks.browserscanTextAndGeoFullAudit = (await checkBsScene(drawBsText)) && (await checkBsScene(drawBsGeo));
+        } catch (err) {
+          results.checks.browserscanTextAndGeoFullAudit = false;
+          results.errors.push('browserscanTextAndGeoFullAudit: ' + err.message);
+        }
+
+        // 11e. NavigatorUAData Client Hints coherent in balanced mode (model + platformVersion)
+        try {
+          if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+            const hev = await navigator.userAgentData.getHighEntropyValues(['model', 'platformVersion']);
+            results.metrics.uaModel = hev.model;
+            results.metrics.uaPlatformVersion = hev.platformVersion;
+            results.checks.uaClientHintsBalancedCoherence =
+              typeof hev.platformVersion === 'string' &&
+              ['15.0.0', '14.0.0', '10.0.0', '14.6.1', '15.1.0', '6.6.0', '6.8.0'].includes(hev.platformVersion);
+          } else {
+            results.checks.uaClientHintsBalancedCoherence = true;
+          }
+        } catch (err) {
+          results.checks.uaClientHintsBalancedCoherence = false;
+          results.errors.push('uaClientHintsBalancedCoherence: ' + err.message);
+        }
 
         // 12. Worker constructor stealth + Classic Blob (HW + WebGL + OffscreenCanvas.convertToBlob) + Module Blob + Data URL Worker coherence
         safe('workerConstructorStealth', () => {

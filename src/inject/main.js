@@ -21,6 +21,7 @@
   // Read and immediately erase the zero-race bootstrap hints (run before any page script exists).
   let bootProfile = 'balanced';
   let bootSlot = 0;
+  let bootEpoch = 0;
   try {
     if (typeof globalThis.__aegis_boot__ === 'string') {
       bootProfile = globalThis.__aegis_boot__;
@@ -29,6 +30,10 @@
     if (typeof globalThis.__aegis_slot__ === 'number' && Number.isInteger(globalThis.__aegis_slot__)) {
       bootSlot = globalThis.__aegis_slot__ & 7;
       delete globalThis.__aegis_slot__;
+    }
+    if (typeof globalThis.__aegis_epoch__ === 'number' && Number.isInteger(globalThis.__aegis_epoch__)) {
+      bootEpoch = globalThis.__aegis_epoch__ & 7;
+      delete globalThis.__aegis_epoch__;
     }
   } catch {}
 
@@ -105,6 +110,7 @@
   const wmHas = NativeWeakMap.prototype.has;
   const wsAdd = NativeWeakSet.prototype.add;
   const wsHas = NativeWeakSet.prototype.has;
+  const wsDelete = NativeWeakSet.prototype.delete;
   const mapGet = NativeMap.prototype.get;
   const mapSet = NativeMap.prototype.set;
   const mapDelete = NativeMap.prototype.delete;
@@ -179,11 +185,15 @@
   const patchedRealms = new NativeWeakSet();
   const noisedAudioBuffers = new NativeWeakSet();
   const userWrittenAudioBuffers = new NativeWeakSet();
+  const manualPutCanvases = new NativeWeakSet();
+  const drawnVectorCanvases = new NativeWeakSet();
   const rectOverrides = new NativeWeakMap();
   const textMetricsOverrides = new NativeWeakMap();
   const mediaDeviceOverrides = new NativeWeakMap();
   const patchedMediaDeviceProtos = new NativeWeakSet();
   const patchedBatteryProtos = new NativeWeakSet();
+  const webgpuInfoOverrides = new NativeWeakMap();
+  const patchedWebGPUInfoProtos = new NativeWeakSet();
   const blobUrlMap = new NativeMap();
   const tzOffsetFormatterCache = new NativeMap();
 
@@ -285,14 +295,14 @@
 
   // Curated hardware slots matching constants.js DEVICE_SLOTS (0..7)
   const HARDWARE_SLOTS = [
-    { cores: 8, memory: 8, gpuIndex: 0 },
-    { cores: 4, memory: 8, gpuIndex: 1 },
-    { cores: 8, memory: 8, gpuIndex: 2 },
-    { cores: 8, memory: 8, gpuIndex: 3 },
-    { cores: 4, memory: 4, gpuIndex: 0 },
-    { cores: 8, memory: 8, gpuIndex: 4 },
-    { cores: 4, memory: 8, gpuIndex: 1 },
-    { cores: 8, memory: 8, gpuIndex: 2 },
+    { cores: 8, memory: 8, gpuIndex: 0, androidGpuIndex: 2, androidModel: 'SM-S928B', androidVersion: '15.0.0', winVersion: '15.0.0', macVersion: '14.6.1', linuxVersion: '6.6.0' },
+    { cores: 4, memory: 8, gpuIndex: 1, androidGpuIndex: 4, androidModel: 'Pixel 8 Pro', androidVersion: '15.0.0', winVersion: '15.0.0', macVersion: '15.1.0', linuxVersion: '6.8.0' },
+    { cores: 8, memory: 8, gpuIndex: 2, androidGpuIndex: 1, androidModel: 'SM-S918B', androidVersion: '14.0.0', winVersion: '15.0.0', macVersion: '14.6.1', linuxVersion: '6.6.0' },
+    { cores: 8, memory: 8, gpuIndex: 3, androidGpuIndex: 4, androidModel: 'Pixel 9', androidVersion: '15.0.0', winVersion: '15.0.0', macVersion: '15.1.0', linuxVersion: '6.8.0' },
+    { cores: 4, memory: 4, gpuIndex: 0, androidGpuIndex: 0, androidModel: 'SM-S908B', androidVersion: '14.0.0', winVersion: '10.0.0', macVersion: '14.6.1', linuxVersion: '6.6.0' },
+    { cores: 8, memory: 8, gpuIndex: 4, androidGpuIndex: 2, androidModel: 'CPH2581', androidVersion: '15.0.0', winVersion: '15.0.0', macVersion: '15.1.0', linuxVersion: '6.8.0' },
+    { cores: 4, memory: 8, gpuIndex: 1, androidGpuIndex: 2, androidModel: '23127PN0CG', androidVersion: '14.0.0', winVersion: '15.0.0', macVersion: '14.6.1', linuxVersion: '6.6.0' },
+    { cores: 8, memory: 8, gpuIndex: 2, androidGpuIndex: 3, androidModel: 'Pixel 7 Pro', androidVersion: '14.0.0', winVersion: '15.0.0', macVersion: '15.1.0', linuxVersion: '6.8.0' },
   ];
 
   function getOriginKey() {
@@ -314,10 +324,12 @@
     enabled: true,
     profile: PRESET_MODULES[bootProfile] ? bootProfile : 'balanced',
     deviceSlot: bootSlot,
+    seedEpoch: bootEpoch,
+    seedLocked: false,
     region: { timeZone: null, locale: null, languages: null },
     modules: { ...(PRESET_MODULES[bootProfile] || PRESET_MODULES.balanced) },
-    seed: `slot${bootSlot}|${initialDay}|${originKey}`,
-    originSeed32: fnv1a32(`slot${bootSlot}|${initialDay}|${originKey}`),
+    seed: `slot${bootSlot}|ep${bootEpoch}|${initialDay}|${originKey}`,
+    originSeed32: fnv1a32(`slot${bootSlot}|ep${bootEpoch}|${initialDay}|${originKey}`),
     locked: {
       hardwareConcurrency: null,
       deviceMemory: null,
@@ -329,9 +341,16 @@
   };
 
   function recomputeSeed32() {
-    state.originSeed32 = fnv1a32(`${state.seed}|slot${state.deviceSlot}|${originKey}`);
+    state.originSeed32 = fnv1a32(`${state.seed}|slot${state.deviceSlot}|ep${state.seedEpoch}|${originKey}`);
   }
   recomputeSeed32();
+
+  // Once a page reads any fingerprint surface, lock the seed for the lifetime of this document
+  // so a slow waking Service Worker (especially on Android) can NEVER mutate Canvas/Audio mid-test!
+  function getLockedSeed32() {
+    state.seedLocked = true;
+    return state.originSeed32;
+  }
 
   const realPlatformCohort = (() => {
     try {
@@ -352,26 +371,31 @@
         vendor: 'Google Inc. (Intel)',
         renderer: 'ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E9B) Direct3D11 vs_5_0 ps_5_0, D3D11)',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'intel', wgpuArch: 'gen-9', wgpuDevice: '', wgpuDesc: 'Intel(R) UHD Graphics 630',
       },
       {
         vendor: 'Google Inc. (Intel)',
         renderer: 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'intel', wgpuArch: 'gen-12lp', wgpuDevice: '', wgpuDesc: 'Intel(R) Iris(R) Xe Graphics',
       },
       {
         vendor: 'Google Inc. (NVIDIA)',
         renderer: 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 (0x00002184) Direct3D11 vs_5_0 ps_5_0, D3D11)',
         maxTextureSize: 32768, maxRenderbufferSize: 32768, maxVertexAttribs: 16,
+        wgpuVendor: 'nvidia', wgpuArch: 'turing', wgpuDevice: '', wgpuDesc: 'NVIDIA GeForce GTX 1660',
       },
       {
         vendor: 'Google Inc. (NVIDIA)',
         renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)',
         maxTextureSize: 32768, maxRenderbufferSize: 32768, maxVertexAttribs: 16,
+        wgpuVendor: 'nvidia', wgpuArch: 'ampere', wgpuDevice: '', wgpuDesc: 'NVIDIA GeForce RTX 3060',
       },
       {
         vendor: 'Google Inc. (AMD)',
         renderer: 'ANGLE (AMD, AMD Radeon RX 6600 (0x000073FF) Direct3D11 vs_5_0 ps_5_0, D3D11)',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'amd', wgpuArch: 'rdna-2', wgpuDevice: '', wgpuDesc: 'AMD Radeon RX 6600',
       },
     ],
     mac: [
@@ -379,16 +403,19 @@
         vendor: 'Google Inc. (Apple)',
         renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'apple', wgpuArch: 'common-3', wgpuDevice: '', wgpuDesc: 'Apple M1',
       },
       {
         vendor: 'Google Inc. (Apple)',
         renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'apple', wgpuArch: 'common-3', wgpuDevice: '', wgpuDesc: 'Apple M2',
       },
       {
         vendor: 'Google Inc. (Apple)',
         renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'apple', wgpuArch: 'common-3', wgpuDevice: '', wgpuDesc: 'Apple M3',
       },
     ],
     linux: [
@@ -396,16 +423,19 @@
         vendor: 'Google Inc. (Intel)',
         renderer: 'ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'intel', wgpuArch: 'gen-9', wgpuDevice: '', wgpuDesc: 'Intel(R) UHD Graphics 630',
       },
       {
         vendor: 'Google Inc. (Intel)',
         renderer: 'ANGLE (Intel, Mesa Intel(R) Iris(R) Xe Graphics (TGL GT2), OpenGL 4.6)',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'intel', wgpuArch: 'gen-12lp', wgpuDevice: '', wgpuDesc: 'Intel(R) Iris(R) Xe Graphics',
       },
       {
         vendor: 'Google Inc. (AMD)',
         renderer: 'ANGLE (AMD, AMD Radeon RX 6600 (radeonsi, navi23, LLVM 15.0.7, DRM 3.49), OpenGL 4.6)',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'amd', wgpuArch: 'rdna-2', wgpuDevice: '', wgpuDesc: 'AMD Radeon RX 6600',
       },
     ],
     android: [
@@ -413,26 +443,31 @@
         vendor: 'Qualcomm',
         renderer: 'Adreno (TM) 730',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'qualcomm', wgpuArch: 'adreno-7xx', wgpuDevice: '', wgpuDesc: 'Adreno (TM) 730',
       },
       {
         vendor: 'Qualcomm',
         renderer: 'Adreno (TM) 740',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'qualcomm', wgpuArch: 'adreno-7xx', wgpuDevice: '', wgpuDesc: 'Adreno (TM) 740',
       },
       {
         vendor: 'Qualcomm',
         renderer: 'Adreno (TM) 750',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'qualcomm', wgpuArch: 'adreno-7xx', wgpuDevice: '', wgpuDesc: 'Adreno (TM) 750',
       },
       {
         vendor: 'ARM',
         renderer: 'Mali-G710',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'arm', wgpuArch: 'valhall', wgpuDevice: '', wgpuDesc: 'Mali-G710',
       },
       {
         vendor: 'ARM',
         renderer: 'Mali-G715',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+        wgpuVendor: 'arm', wgpuArch: 'valhall', wgpuDevice: '', wgpuDesc: 'Mali-G715',
       },
     ],
   };
@@ -445,7 +480,10 @@
     if (state.locked.gpuProfile) return state.locked.gpuProfile;
     const pool = GPU_COHORTS[realPlatformCohort] || GPU_COHORTS.linux;
     const slotInfo = getActiveSlotInfo();
-    const picked = pool[slotInfo.gpuIndex % pool.length];
+    const idx = realPlatformCohort === 'android' && typeof slotInfo.androidGpuIndex === 'number'
+      ? slotInfo.androidGpuIndex
+      : slotInfo.gpuIndex;
+    const picked = pool[idx % pool.length];
     state.locked.gpuProfile = picked;
     return picked;
   }
@@ -548,10 +586,14 @@
         if (typeof evt.detail !== 'string') return;
         const msg = jsonParse(evt.detail);
         if (!msg || msg.nonce !== channelNonce) return;
+        const canMutateSeed = !state.seedLocked || Boolean(msg.forceResetLocks);
         if (typeof msg.enabled === 'boolean') state.enabled = msg.enabled;
         if (typeof msg.profile === 'string') state.profile = msg.profile;
-        if (typeof msg.deviceSlot === 'number' && Number.isInteger(msg.deviceSlot)) {
+        if (canMutateSeed && typeof msg.deviceSlot === 'number' && Number.isInteger(msg.deviceSlot)) {
           state.deviceSlot = msg.deviceSlot & 7;
+        }
+        if (canMutateSeed && typeof msg.seedEpoch === 'number' && Number.isInteger(msg.seedEpoch)) {
+          state.seedEpoch = msg.seedEpoch & 7;
         }
         if (msg.region && typeof msg.region === 'object') {
           state.region = {
@@ -563,11 +605,12 @@
         if (msg.modules && typeof msg.modules === 'object') {
           state.modules = { ...state.modules, ...msg.modules };
         }
-        if (typeof msg.seed === 'string' && msg.seed.length >= 8) {
+        if (canMutateSeed && typeof msg.seed === 'string' && msg.seed.length >= 8) {
           const seedChanged = msg.seed !== state.seed;
           state.seed = msg.seed;
           recomputeSeed32();
           if (msg.forceResetLocks && seedChanged) {
+            state.seedLocked = false;
             state.locked.hardwareConcurrency = null;
             state.locked.deviceMemory = null;
             state.locked.gpuProfile = null;
@@ -712,6 +755,21 @@
     }
   }
 
+  function patchSetter(target, prop, setterFactory, realmWin) {
+    if (!target) return false;
+    const desc = getOwnPropertyDescriptor(target, prop);
+    if (!desc || typeof desc.set !== 'function') return false;
+    const origSet = desc.set;
+    if (reflectApply(wmHas, nativeStringMap, [origSet])) return false;
+    const wrappedSet = maskFunction(origSet, setterFactory(origSet), realmWin);
+    try {
+      defineProperty(target, prop, { ...desc, set: wrappedSet });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function installToStringMask(win) {
     if (!win || !win.Function || !win.Function.prototype) return;
     const realmOrigToString = win.Function.prototype.toString;
@@ -768,7 +826,7 @@
     const totalPixels = width * height;
     if (width < 5 || height < 5 || totalPixels <= 16) return false;
 
-    const seed32 = state.originSeed32;
+    const seed32 = getLockedSeed32();
     let candidateCount = 0;
     let modified = false;
     let bestFallbackIdx = -1;
@@ -872,10 +930,34 @@
       ? getOwnPropertyDescriptor(win.Document.prototype, 'createElement')?.value
       : null;
 
+    function isManualPutOnlyCanvas(canvas) {
+      return Boolean(canvas && reflectApply(wsHas, manualPutCanvases, [canvas]));
+    }
+
+    function markManualPut(ctx) {
+      try {
+        const c = ctx && ctx.canvas;
+        if (c && !reflectApply(wsHas, drawnVectorCanvases, [c])) {
+          reflectApply(wsAdd, manualPutCanvases, [c]);
+        }
+      } catch {}
+    }
+
+    function markVectorDrawn(ctx) {
+      try {
+        const c = ctx && ctx.canvas;
+        if (c) {
+          reflectApply(wsAdd, drawnVectorCanvases, [c]);
+          reflectApply(wsDelete, manualPutCanvases, [c]);
+        }
+      } catch {}
+    }
+
     function cloneAndPerturbCanvas(sourceCanvas) {
       if (!nativeCreateElement || !nativeGetContext || !nativeDrawImage || !nativeGetImageData || !nativePutImageData) {
         return null;
       }
+      if (isManualPutOnlyCanvas(sourceCanvas)) return null;
       const w = sourceCanvas.width;
       const h = sourceCanvas.height;
       if (!w || !h || w < 5 || h < 5) return null;
@@ -886,6 +968,7 @@
       const sctx = reflectApply(nativeGetContext, scratch, ['2d', { willReadFrequently: true }]);
       if (!sctx) return null;
 
+      sctx.globalCompositeOperation = 'copy';
       reflectApply(nativeDrawImage, sctx, [sourceCanvas, 0, 0]);
       const imgData = reflectApply(nativeGetImageData, sctx, [0, 0, w, h]);
       const dirtyCoords = [];
@@ -930,9 +1013,22 @@
     }
 
     if (Ctx2D && Ctx2D.prototype) {
+      patchMethod(Ctx2D.prototype, 'putImageData', (orig) => function (...args) {
+        const res = reflectApply(orig, this, args);
+        markManualPut(this);
+        return res;
+      }, win);
+
+      for (const drawOp of ['fillText', 'strokeText', 'fill', 'stroke']) {
+        patchMethod(Ctx2D.prototype, drawOp, (orig) => function (...args) {
+          markVectorDrawn(this);
+          return reflectApply(orig, this, args);
+        }, win);
+      }
+
       patchMethod(Ctx2D.prototype, 'getImageData', (orig) => function (...args) {
         const result = reflectApply(orig, this, args);
-        if (!state.enabled || !state.modules.canvas) return result;
+        if (!state.enabled || !state.modules.canvas || isManualPutOnlyCanvas(this && this.canvas)) return result;
         try {
           const sx = Number(args[0]) || 0;
           const sy = Number(args[1]) || 0;
@@ -969,7 +1065,7 @@
             if (realW > 0) {
               const { dx } = getRectMicroOffset();
               const txt = String(args[0] ?? '');
-              const h = hashInts(state.originSeed32, mathRound(realW * 100), txt.length, 0x544d4554);
+              const h = hashInts(getLockedSeed32(), mathRound(realW * 100), txt.length, 0x544d4554);
               const delta = dx * (0.4 + ((h & 0xff) / 255) * 0.6);
               const ov = { width: realW + delta };
               if (origRightGet) {
@@ -997,9 +1093,22 @@
       : null;
 
     if (OffscreenCtx2D && OffscreenCtx2D.prototype) {
+      patchMethod(OffscreenCtx2D.prototype, 'putImageData', (orig) => function (...args) {
+        const res = reflectApply(orig, this, args);
+        markManualPut(this);
+        return res;
+      }, win);
+
+      for (const drawOp of ['fillText', 'strokeText', 'fill', 'stroke']) {
+        patchMethod(OffscreenCtx2D.prototype, drawOp, (orig) => function (...args) {
+          markVectorDrawn(this);
+          return reflectApply(orig, this, args);
+        }, win);
+      }
+
       patchMethod(OffscreenCtx2D.prototype, 'getImageData', (orig) => function (...args) {
         const result = reflectApply(orig, this, args);
-        if (!state.enabled || !state.modules.canvas) return result;
+        if (!state.enabled || !state.modules.canvas || isManualPutOnlyCanvas(this && this.canvas)) return result;
         try {
           const sx = Number(args[0]) || 0;
           const sy = Number(args[1]) || 0;
@@ -1015,14 +1124,15 @@
       const nativeOffscreenGetCtx = getOwnPropertyDescriptor(Offscreen.prototype, 'getContext')?.value;
 
       patchMethod(Offscreen.prototype, 'convertToBlob', (orig) => function (...args) {
-        if (!state.enabled || !state.modules.canvas) {
+        if (!state.enabled || !state.modules.canvas || isManualPutOnlyCanvas(this)) {
           return reflectApply(orig, this, args);
         }
         try {
           if (this instanceof Offscreen && this.width >= 5 && this.height >= 5 && nativeOffscreenGetCtx && nativeOffscreenDrawImg && nativeOffscreenGetImg && nativeOffscreenPutImg) {
             const copy = new Offscreen(this.width, this.height);
-            const cctx = reflectApply(nativeOffscreenGetCtx, copy, ['2d']);
+            const cctx = reflectApply(nativeOffscreenGetCtx, copy, ['2d', { willReadFrequently: true }]);
             if (cctx) {
+              cctx.globalCompositeOperation = 'copy';
               reflectApply(nativeOffscreenDrawImg, cctx, [this, 0, 0]);
               const imgData = reflectApply(nativeOffscreenGetImg, cctx, [0, 0, this.width, this.height]);
               const dirtyCoords = [];
@@ -1112,6 +1222,88 @@
   }
 
   // =========================================================================
+  // 7b. WEBGPU COHERENCE SHIELD (Align GPUAdapter.info with active WebGL GPU)
+  // =========================================================================
+  function installWebGPUShield(win) {
+    const GPUCtor = win.GPU;
+    const GPUAdapterCtor = win.GPUAdapter;
+    const GPUAdapterInfoCtor = win.GPUAdapterInfo;
+
+    function patchAdapterInfoProto(infoProto) {
+      if (!infoProto || reflectApply(wsHas, patchedWebGPUInfoProtos, [infoProto])) return;
+      reflectApply(wsAdd, patchedWebGPUInfoProtos, [infoProto]);
+
+      for (const [prop, field] of [
+        ['vendor', 'wgpuVendor'],
+        ['architecture', 'wgpuArch'],
+        ['device', 'wgpuDevice'],
+        ['description', 'wgpuDesc'],
+      ]) {
+        if (getOwnPropertyDescriptor(infoProto, prop)?.get) {
+          patchGetter(infoProto, prop, (origGet) => function () {
+            const realVal = reflectApply(origGet, this, []);
+            const ov = reflectApply(wmGet, webgpuInfoOverrides, [this]);
+            return ov && typeof ov[field] === 'string' ? ov[field] : realVal;
+          }, win);
+        }
+      }
+    }
+
+    function bindAdapterInfoOverride(infoObj) {
+      if (!infoObj || typeof infoObj !== 'object') return infoObj;
+      try {
+        const proto = getPrototypeOf(infoObj);
+        if (proto && proto !== Obj.prototype) {
+          patchAdapterInfoProto(proto);
+        }
+        const gpu = getGpuProfile();
+        reflectApply(wmSet, webgpuInfoOverrides, [infoObj, gpu]);
+      } catch {}
+      return infoObj;
+    }
+
+    if (GPUAdapterInfoCtor && GPUAdapterInfoCtor.prototype) {
+      patchAdapterInfoProto(GPUAdapterInfoCtor.prototype);
+    }
+
+    if (GPUAdapterCtor && GPUAdapterCtor.prototype) {
+      if (getOwnPropertyDescriptor(GPUAdapterCtor.prototype, 'info')?.get) {
+        patchGetter(GPUAdapterCtor.prototype, 'info', (origGet) => function () {
+          const infoObj = reflectApply(origGet, this, []);
+          if (state.enabled && state.modules.webgl && infoObj) {
+            return bindAdapterInfoOverride(infoObj);
+          }
+          return infoObj;
+        }, win);
+      }
+
+      if (getOwnPropertyDescriptor(GPUAdapterCtor.prototype, 'requestAdapterInfo')?.value) {
+        patchMethod(GPUAdapterCtor.prototype, 'requestAdapterInfo', (orig) => function (...args) {
+          const promise = reflectApply(orig, this, args);
+          if (!state.enabled || !state.modules.webgl) return promise;
+          return promise.then((infoObj) => (infoObj ? bindAdapterInfoOverride(infoObj) : infoObj));
+        }, win);
+      }
+    }
+
+    if (GPUCtor && GPUCtor.prototype && getOwnPropertyDescriptor(GPUCtor.prototype, 'requestAdapter')?.value) {
+      patchMethod(GPUCtor.prototype, 'requestAdapter', (orig) => function (...args) {
+        const promise = reflectApply(orig, this, args);
+        if (!state.enabled || !state.modules.webgl) return promise;
+        return promise.then((adapter) => {
+          if (adapter && typeof adapter === 'object') {
+            try {
+              const info = adapter.info;
+              if (info) bindAdapterInfoOverride(info);
+            } catch {}
+          }
+          return adapter;
+        });
+      }, win);
+    }
+  }
+
+  // =========================================================================
   // 8. AUDIOCONTEXT SHIELD (Inaudible < -140 dB + copyToChannel Canary Safe)
   // =========================================================================
   function perturbAudioFloatArray(arr, salt) {
@@ -1128,7 +1320,7 @@
     }
     if (!hasSignal) return false;
 
-    const seed32 = state.originSeed32;
+    const seed32 = getLockedSeed32();
     const step = mathMax(1, mathFloor(len / 64));
     for (let i = 0; i < len; i += step) {
       const v = arr[i];
@@ -1207,7 +1399,7 @@
         const res = reflectApply(orig, this, args);
         const array = args[0];
         if (state.enabled && state.modules.audio && array instanceof Uint8Array && array.length > 0) {
-          const seed32 = state.originSeed32;
+          const seed32 = getLockedSeed32();
           const step = mathMax(1, mathFloor(array.length / 16));
           let changed = false;
           for (let i = 0; i < array.length; i += step) {
@@ -1292,7 +1484,7 @@
       if (w === 0 && h === 0) return rect;
 
       const { dx, dy } = getRectMicroOffset();
-      const geomHash = hashInts(state.originSeed32, mathRound(w * 10), mathRound(h * 10), 0x52454354);
+      const geomHash = hashInts(getLockedSeed32(), mathRound(w * 10), mathRound(h * 10), 0x52454354);
       const scaleX = 0.5 + ((geomHash & 0xff) / 255);
       const scaleY = 0.5 + (((geomHash >>> 8) & 0xff) / 255);
       const nx = x + dx * scaleX;
@@ -1508,16 +1700,19 @@
     if (UADataProto) {
       patchMethod(UADataProto, 'getHighEntropyValues', (orig) => function (...args) {
         const promise = reflectApply(orig, this, args);
-        if (!state.enabled || !state.modules.hardware || state.profile !== 'strict') return promise;
+        if (!state.enabled || !state.modules.hardware) return promise;
         return promise.then((vals) => {
           if (!vals || typeof vals !== 'object') return vals;
           const out = { ...vals };
-          if ('model' in out) out.model = '';
+          const slotInfo = getActiveSlotInfo();
+          if ('model' in out) {
+            out.model = realPlatformCohort === 'android' ? (slotInfo.androidModel || 'Pixel 8 Pro') : '';
+          }
           if ('platformVersion' in out && typeof out.platformVersion === 'string') {
-            if (realPlatformCohort === 'windows') out.platformVersion = '15.0.0';
-            else if (realPlatformCohort === 'mac') out.platformVersion = '14.0.0';
-            else if (realPlatformCohort === 'linux') out.platformVersion = '6.5.0';
-            else if (realPlatformCohort === 'android') out.platformVersion = '15.0.0';
+            if (realPlatformCohort === 'windows') out.platformVersion = slotInfo.winVersion || '15.0.0';
+            else if (realPlatformCohort === 'mac') out.platformVersion = slotInfo.macVersion || '14.6.1';
+            else if (realPlatformCohort === 'linux') out.platformVersion = slotInfo.linuxVersion || '6.6.0';
+            else if (realPlatformCohort === 'android') out.platformVersion = slotInfo.androidVersion || '15.0.0';
           }
           if ('wow64' in out) out.wow64 = false;
           reportVector('hardware');
@@ -1888,6 +2083,16 @@
         }
         return res;
       }, win);
+
+      if (getOwnPropertyDescriptor(win.Element.prototype, 'innerHTML')?.set) {
+        patchSetter(win.Element.prototype, 'innerHTML', (origSet) => function (val) {
+          const res = reflectApply(origSet, this, [val]);
+          if (typeof val === 'string' && val.length >= 7 && /<i?frame\b/i.test(val)) {
+            adoptFrameElement(this);
+          }
+          return res;
+        }, win);
+      }
     }
   }
 
@@ -1899,7 +2104,7 @@
       cores: getSpoofedHardwareConcurrency(),
       mem: getSpoofedDeviceMemory(),
       gpu: getGpuProfile(),
-      seed32: state.originSeed32,
+      seed32: getLockedSeed32(),
       locale: state.region.locale,
       languages: state.region.languages,
       timeZone: state.region.timeZone,
@@ -1932,10 +2137,11 @@ if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingCo
   var _pt=function(im,ox,oy,dc){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<5||h<5||w*h<=16)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,rs=w<<2,ec=0,sel=[],bi=-1,bx=0,by=0,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2,a=d[i+3];if(a<32||a>244)continue;var a7=a&0xfe;if((d[i-1]&0xfe)===a7&&(d[i+7]&0xfe)===a7&&(d[i-rs+3]&0xfe)===a7&&(d[i+rs+3]&0xfe)===a7)continue;var r=d[i],g=d[i+1],b=d[i+2],a1=a7|1;if(!_ps(r,a7)||!_ps(g,a7)||!_ps(b,a7)||!_ps(r,a1)||!_ps(g,a1)||!_ps(b,a1))continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),(((r<<16)|(g<<8)|b)^(a7<<24)),0x414c5048);if((hh&0x0f)===0)sel.push(i,hh,x,y);if(hh<bh){bh=hh;bi=i;bx=x;by=y;}}}if(ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh,bx,by);for(var j=0;j<sel.length;j+=4){var idx=sel[j],hv=sel[j+1],tb=(hv>>>4)&1,ca=d[idx+3],na=(ca&0xfe)|tb;if(na!==ca){d[idx+3]=na;if(dc)dc.push(sel[j+2],sel[j+3]);}}return true;};
   var _ngi=_gd(self.OffscreenCanvasRenderingContext2D.prototype,'getImageData')?.value;
   var _npi=_gd(self.OffscreenCanvasRenderingContext2D.prototype,'putImageData')?.value;
+  var _ndi=_gd(self.OffscreenCanvasRenderingContext2D.prototype,'drawImage')?.value;
   _pm(self.OffscreenCanvasRenderingContext2D.prototype,'getImageData',function(o){return function(...a){var r=_ra(o,this,a);try{_pt(r,Number(a[0])||0,Number(a[1])||0);}catch(_e){}return r;};});
-  if(self.OffscreenCanvas&&self.OffscreenCanvas.prototype&&_ngi&&_npi){
+  if(self.OffscreenCanvas&&self.OffscreenCanvas.prototype&&_ngi&&_npi&&_ndi){
     var _ngc=_gd(self.OffscreenCanvas.prototype,'getContext')?.value;
-    _pm(self.OffscreenCanvas.prototype,'convertToBlob',function(o){return function(...a){try{if(this instanceof self.OffscreenCanvas&&this.width>=5&&this.height>=5&&_ngc){var cp=new self.OffscreenCanvas(this.width,this.height),cc=_ra(_ngc,cp,['2d']);if(cc){cc.drawImage(this,0,0);var im=_ra(_ngi,cc,[0,0,this.width,this.height]),dc=[];if(_pt(im,0,0,dc)&&dc.length>0){for(var k=0;k<dc.length;k+=2)_ra(_npi,cc,[im,0,0,dc[k],dc[k+1],1,1]);return _ra(o,cp,a);}}}}catch(_e){}return _ra(o,this,a);};});
+    _pm(self.OffscreenCanvas.prototype,'convertToBlob',function(o){return function(...a){try{if(this instanceof self.OffscreenCanvas&&this.width>=5&&this.height>=5&&_ngc){var cp=new self.OffscreenCanvas(this.width,this.height),cc=_ra(_ngc,cp,['2d',{willReadFrequently:true}]);if(cc){cc.globalCompositeOperation='copy';_ra(_ndi,cc,[this,0,0]);var im=_ra(_ngi,cc,[0,0,this.width,this.height]),dc=[];if(_pt(im,0,0,dc)&&dc.length>0){for(var k=0;k<dc.length;k+=2)_ra(_npi,cc,[im,0,0,dc[k],dc[k+1],1,1]);return _ra(o,cp,a);}}}}catch(_e){}return _ra(o,this,a);};});
   }
 }
 }catch(_e){}})(${cfg});\n`;
@@ -2046,6 +2252,7 @@ if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingCo
     try { installToStringMask(win); } catch {}
     try { installCanvasShield(win); } catch {}
     try { installWebGLShield(win); } catch {}
+    try { installWebGPUShield(win); } catch {}
     try { installAudioShield(win); } catch {}
     try { installRectsShield(win); } catch {}
     try { installTimezoneAndLocaleShield(win); } catch {}

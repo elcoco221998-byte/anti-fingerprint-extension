@@ -80,8 +80,10 @@ async function waitForDebugPort(port, timeoutMs = 15000) {
 }
 
 async function main() {
-  // 1. Start two local HTTP origins to test cross-origin unlinkability
+  // 1. Start two local HTTP origins to test cross-origin unlinkability & DNR Client Hints headers
+  let lastServer1Headers = null;
   const server1 = http.createServer((req, res) => {
+    lastServer1Headers = req.headers;
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(FIXTURE_HTML);
   });
@@ -175,6 +177,26 @@ async function main() {
     for (const [checkName, passed] of Object.entries(run1.value.checks)) {
       assert.equal(passed, true, `Stealth check FAILED on Origin 1: ${checkName} (errors: ${run1.value.errors.join('; ')})`);
     }
+
+    // 3b. Verify DNR dynamic Client Hints HTTP headers match JS navigator.deviceMemory & platformVersion
+    assert.ok(lastServer1Headers, 'Missing HTTP headers on server1');
+    assert.equal(
+      lastServer1Headers['sec-ch-device-memory'],
+      String(run1.value.metrics.deviceMemory),
+      `HTTP Sec-CH-Device-Memory (${lastServer1Headers['sec-ch-device-memory']}) must match JS deviceMemory (${run1.value.metrics.deviceMemory})`
+    );
+    if (run1.value.metrics.uaPlatformVersion) {
+      assert.equal(
+        lastServer1Headers['sec-ch-ua-platform-version'],
+        `"${run1.value.metrics.uaPlatformVersion}"`,
+        `HTTP Sec-CH-UA-Platform-Version (${lastServer1Headers['sec-ch-ua-platform-version']}) must match JS platformVersion ("${run1.value.metrics.uaPlatformVersion}")`
+      );
+    }
+    console.log('[E2E] DNR HTTP <-> JS Client Hints parity PASSED:', {
+      httpModel: lastServer1Headers['sec-ch-ua-model'],
+      httpPlatVer: lastServer1Headers['sec-ch-ua-platform-version'],
+      httpMem: lastServer1Headers['sec-ch-device-memory'],
+    });
 
     // 4. Reload Origin 1 -> fingerprint MUST remain deterministic across reload
     const run1Reload = await openAndEval(origin1Url, 'window.__runStealthAudit()');

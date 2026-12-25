@@ -96,10 +96,15 @@ function render(state) {
 
   // Virtual device info
   el.seedShort.textContent = seedShort;
-  el.deviceLabel.textContent = config.deviceLabel || (deviceInfo ? deviceInfo.tag : 'Dispositivo virtual');
+  const isAndroid = state.osCohort === 'android';
+  el.deviceLabel.textContent = config.deviceLabel || (deviceInfo ? (isAndroid ? deviceInfo.androidModel : deviceInfo.tag) : 'Dispositivo virtual');
   const regionTag = regionInfo && regionInfo.id !== 'auto' ? ` · ${regionInfo.locale}` : '';
   if (deviceInfo) {
-    el.deviceSpecs.textContent = `${deviceInfo.cores} cores · ${deviceInfo.memory} GB RAM · Slot ${deviceInfo.slot}${regionTag}`;
+    if (isAndroid && deviceInfo.androidModel) {
+      el.deviceSpecs.textContent = `${deviceInfo.androidModel} · Android ${deviceInfo.androidVersion} · ${deviceInfo.memory} GB RAM${regionTag}`;
+    } else {
+      el.deviceSpecs.textContent = `${deviceInfo.cores} cores · ${deviceInfo.memory} GB RAM · Slot ${deviceInfo.slot}${regionTag}`;
+    }
   }
 
   // Profile selector

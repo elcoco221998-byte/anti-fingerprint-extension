@@ -30,18 +30,19 @@ export const SEED_ROTATION = {
 
 /**
  * 8 coherent virtual hardware slots (0..7).
- * Each slot pairs realistic CPU cores, RAM, and GPU tier for the user's real OS,
- * and is delivered synchronously at t=0ms via src/inject/slot-<N>.js (zero race condition!).
+ * Each slot pairs realistic CPU cores, RAM, GPU tier, and real OS/device Client Hints
+ * (e.g. Pixel 8 Pro + Mali-G715, Galaxy S24 Ultra SM-S928B + Adreno 750),
+ * delivered synchronously at t=0ms via src/inject/slot-<N>.js (zero race condition!).
  */
 export const DEVICE_SLOTS = [
-  { slot: 0, tag: 'Workstation A', cores: 8, memory: 8, gpuIndex: 0, tier: 'Intel UHD / Apple M1' },
-  { slot: 1, tag: 'Ultrabook B', cores: 4, memory: 8, gpuIndex: 1, tier: 'Intel Iris Xe / Apple M2' },
-  { slot: 2, tag: 'Desktop Pro C', cores: 8, memory: 8, gpuIndex: 2, tier: 'NVIDIA GTX / AMD RX / Apple M3' },
-  { slot: 3, tag: 'Desktop Studio D', cores: 8, memory: 8, gpuIndex: 3, tier: 'NVIDIA RTX / Intel Iris Xe / Apple M2' },
-  { slot: 4, tag: 'Compact Laptop E', cores: 4, memory: 4, gpuIndex: 0, tier: 'Intel UHD / Apple M1' },
-  { slot: 5, tag: 'Creator Rig F', cores: 8, memory: 8, gpuIndex: 4, tier: 'AMD Radeon RX / Apple M3' },
-  { slot: 6, tag: 'Office PC G', cores: 4, memory: 8, gpuIndex: 1, tier: 'Intel Iris Xe / Apple M2' },
-  { slot: 7, tag: 'Performance PC H', cores: 8, memory: 8, gpuIndex: 2, tier: 'NVIDIA / AMD / Apple M3' },
+  { slot: 0, tag: 'Workstation A', cores: 8, memory: 8, gpuIndex: 0, androidGpuIndex: 2, androidModel: 'SM-S928B', androidVersion: '15.0.0', winVersion: '15.0.0', macVersion: '14.6.1', linuxVersion: '6.6.0', tier: 'Intel UHD / Apple M1 / Adreno 750' },
+  { slot: 1, tag: 'Ultrabook B', cores: 4, memory: 8, gpuIndex: 1, androidGpuIndex: 4, androidModel: 'Pixel 8 Pro', androidVersion: '15.0.0', winVersion: '15.0.0', macVersion: '15.1.0', linuxVersion: '6.8.0', tier: 'Intel Iris Xe / Apple M2 / Mali-G715' },
+  { slot: 2, tag: 'Desktop Pro C', cores: 8, memory: 8, gpuIndex: 2, androidGpuIndex: 1, androidModel: 'SM-S918B', androidVersion: '14.0.0', winVersion: '15.0.0', macVersion: '14.6.1', linuxVersion: '6.6.0', tier: 'NVIDIA GTX / Apple M3 / Adreno 740' },
+  { slot: 3, tag: 'Desktop Studio D', cores: 8, memory: 8, gpuIndex: 3, androidGpuIndex: 4, androidModel: 'Pixel 9', androidVersion: '15.0.0', winVersion: '15.0.0', macVersion: '15.1.0', linuxVersion: '6.8.0', tier: 'NVIDIA RTX / Apple M2 / Mali-G715' },
+  { slot: 4, tag: 'Compact Laptop E', cores: 4, memory: 4, gpuIndex: 0, androidGpuIndex: 0, androidModel: 'SM-S908B', androidVersion: '14.0.0', winVersion: '10.0.0', macVersion: '14.6.1', linuxVersion: '6.6.0', tier: 'Intel UHD / Apple M1 / Adreno 730' },
+  { slot: 5, tag: 'Creator Rig F', cores: 8, memory: 8, gpuIndex: 4, androidGpuIndex: 2, androidModel: 'CPH2581', androidVersion: '15.0.0', winVersion: '15.0.0', macVersion: '15.1.0', linuxVersion: '6.8.0', tier: 'AMD Radeon RX / Apple M3 / Adreno 750' },
+  { slot: 6, tag: 'Office PC G', cores: 4, memory: 8, gpuIndex: 1, androidGpuIndex: 2, androidModel: '23127PN0CG', androidVersion: '14.0.0', winVersion: '15.0.0', macVersion: '14.6.1', linuxVersion: '6.6.0', tier: 'Intel Iris Xe / Apple M2 / Adreno 750' },
+  { slot: 7, tag: 'Performance PC H', cores: 8, memory: 8, gpuIndex: 2, androidGpuIndex: 3, androidModel: 'Pixel 7 Pro', androidVersion: '14.0.0', winVersion: '15.0.0', macVersion: '15.1.0', linuxVersion: '6.8.0', tier: 'NVIDIA / Apple M3 / Mali-G710' },
 ];
 
 /**
@@ -288,6 +289,7 @@ export const DEFAULT_CONFIG = {
   enabled: true,
   profile: PROFILE_IDS.BALANCED,
   deviceSlot: 0,
+  seedEpoch: 0,
   deviceLabel: 'Dispositivo #1001',
   deviceCreatedAt: 0,
   regionPreset: 'auto',
@@ -356,10 +358,11 @@ export function hostMatchesDomain(hostname, domain) {
   return h === d || h.endsWith(`.${d}`);
 }
 
-export function generateDeviceLabel(slot) {
+export function generateDeviceLabel(slot, isAndroid = false) {
   const num = 1000 + Math.floor(Math.random() * 8999);
   const info = DEVICE_SLOTS[slot % DEVICE_SLOTS.length] || DEVICE_SLOTS[0];
-  return `${info.tag} #${num}`;
+  const baseName = isAndroid && info.androidModel ? info.androidModel : info.tag;
+  return `${baseName} #${num}`;
 }
 
 export function sanitizeConfig(raw) {
@@ -390,6 +393,11 @@ export function sanitizeConfig(raw) {
   const deviceSlot =
     typeof src.deviceSlot === 'number' && Number.isInteger(src.deviceSlot) && src.deviceSlot >= 0 && src.deviceSlot < DEVICE_SLOTS.length
       ? src.deviceSlot
+      : 0;
+
+  const seedEpoch =
+    typeof src.seedEpoch === 'number' && Number.isInteger(src.seedEpoch) && src.seedEpoch >= 0 && src.seedEpoch < 8
+      ? src.seedEpoch
       : 0;
 
   const deviceLabel =
@@ -430,6 +438,7 @@ export function sanitizeConfig(raw) {
     enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_CONFIG.enabled,
     profile,
     deviceSlot,
+    seedEpoch,
     deviceLabel,
     deviceCreatedAt,
     regionPreset,
@@ -458,6 +467,7 @@ export function resolveSiteConfig(config, hostname) {
       whitelisted,
       profile: config.profile,
       deviceSlot: config.deviceSlot || 0,
+      seedEpoch: config.seedEpoch || 0,
       region: REGION_PRESETS.auto,
       modules: Object.fromEntries(MODULE_DEFINITIONS.map((m) => [m.id, false])),
     };
@@ -481,6 +491,7 @@ export function resolveSiteConfig(config, hostname) {
       whitelisted: false,
       profile: overrideProfile,
       deviceSlot: config.deviceSlot || 0,
+      seedEpoch: config.seedEpoch || 0,
       region,
       modules: { ...PROFILES[overrideProfile].modules },
     };
@@ -491,6 +502,7 @@ export function resolveSiteConfig(config, hostname) {
     whitelisted: false,
     profile: config.profile,
     deviceSlot: config.deviceSlot || 0,
+    seedEpoch: config.seedEpoch || 0,
     region,
     modules: { ...config.modules },
   };

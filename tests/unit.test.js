@@ -31,6 +31,7 @@ test('Manifest V3, icons, DNR rulesets, and UI CSP hygiene', () => {
 
   for (let i = 0; i < 8; i++) {
     assert.ok(fs.existsSync(path.join(ROOT, `src/inject/slot-${i}.js`)), `Missing slot-${i}.js`);
+    assert.ok(fs.existsSync(path.join(ROOT, `src/inject/epoch-${i}.js`)), `Missing epoch-${i}.js`);
   }
 
   for (const rs of manifest.declarative_net_request.rule_resources) {

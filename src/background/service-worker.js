@@ -33,6 +33,7 @@ import {
 const SCRIPT_ID_MAIN = 'aegisfp-main';
 const SCRIPT_ID_BRIDGE = 'aegisfp-bridge';
 const ACCEPT_LANG_RULE_ID = 9001;
+const DEVICE_HINTS_RULE_ID = 9002;
 const MAX_LOG_ENTRIES = 200;
 
 let syncChain = Promise.resolve();
@@ -40,6 +41,14 @@ let syncChain = Promise.resolve();
 function enqueueSync(fn) {
   syncChain = syncChain.then(fn, fn);
   return syncChain;
+}
+
+function detectHostOsCohort() {
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  if (/Android/i.test(ua)) return 'android';
+  if (/Mac|Macintosh/i.test(ua)) return 'mac';
+  if (/Win/i.test(ua)) return 'windows';
+  return 'linux';
 }
 
 function getPresetScriptPath(profile) {
@@ -53,8 +62,13 @@ function getSlotScriptPath(deviceSlot) {
   return `src/inject/slot-${idx}.js`;
 }
 
+function getEpochScriptPath(seedEpoch) {
+  const idx = Number.isInteger(seedEpoch) ? (seedEpoch & 7) : 0;
+  return `src/inject/epoch-${idx}.js`;
+}
+
 /**
- * Synchronize dynamic MAIN & ISOLATED content scripts with current config, deviceSlot & whitelist.
+ * Synchronize dynamic MAIN & ISOLATED content scripts with current config, deviceSlot, seedEpoch & whitelist.
  */
 async function syncContentScripts(config) {
   const existing = await chrome.scripting.getRegisteredContentScripts();
@@ -79,6 +93,7 @@ async function syncContentScripts(config) {
 
   const presetJs = getPresetScriptPath(config.profile);
   const slotJs = getSlotScriptPath(config.deviceSlot);
+  const epochJs = getEpochScriptPath(config.seedEpoch);
   const common = {
     matches: ['http://*/*', 'https://*/*'],
     runAt: 'document_start',
@@ -93,7 +108,7 @@ async function syncContentScripts(config) {
     {
       ...common,
       id: SCRIPT_ID_MAIN,
-      js: [presetJs, slotJs, 'src/inject/main.js'],
+      js: [presetJs, slotJs, epochJs, 'src/inject/main.js'],
       world: 'MAIN',
       matchOriginAsFallback: true,
     },
@@ -128,7 +143,7 @@ async function syncWebRTCPolicy(config) {
 }
 
 /**
- * Synchronize Static & Dynamic Declarative Net Request rules (Client Hints, GPC, Accept-Language).
+ * Synchronize Static & Dynamic Declarative Net Request rules (Client Hints, Device Model/OS, GPC, Accept-Language).
  */
 async function syncDnrRules(config) {
   if (chrome.declarativeNetRequest?.updateEnabledRulesets) {
@@ -155,12 +170,28 @@ async function syncDnrRules(config) {
     } catch {}
   }
 
-  // Dynamic Accept-Language synchronization when a non-auto regional preset is selected
+  // Dynamic Accept-Language + coherent virtual Device Client Hints (Sec-CH-UA-Model, Platform-Version, Device-Memory)
   if (chrome.declarativeNetRequest?.updateDynamicRules) {
     const region = REGION_PRESETS[config.regionPreset] || REGION_PRESETS.auto;
+    const slotInfo = DEVICE_SLOTS[(config.deviceSlot || 0) % DEVICE_SLOTS.length] || DEVICE_SLOTS[0];
+    const osCohort = detectHostOsCohort();
+    const whitelistDomains = Array.isArray(config.whitelist) && config.whitelist.length > 0
+      ? config.whitelist
+      : undefined;
     const addRules = [];
 
     if (config.enabled && region.acceptLanguage) {
+      const cond = {
+        urlFilter: '*',
+        resourceTypes: [
+          'main_frame',
+          'sub_frame',
+          'xmlhttprequest',
+          'script',
+          'other',
+        ],
+      };
+      if (whitelistDomains) cond.excludedRequestDomains = whitelistDomains;
       addRules.push({
         id: ACCEPT_LANG_RULE_ID,
         priority: 2,
@@ -170,22 +201,58 @@ async function syncDnrRules(config) {
             { header: 'Accept-Language', operation: 'set', value: region.acceptLanguage },
           ],
         },
-        condition: {
-          urlFilter: '*',
-          resourceTypes: [
-            'main_frame',
-            'sub_frame',
-            'xmlhttprequest',
-            'script',
-            'other',
+        condition: cond,
+      });
+    }
+
+    if (config.enabled && config.modules?.hardware) {
+      let modelVal = '""';
+      let platVerVal = `"${slotInfo.linuxVersion || '6.6.0'}"`;
+      if (osCohort === 'android') {
+        modelVal = `"${slotInfo.androidModel || 'Pixel 8 Pro'}"`;
+        platVerVal = `"${slotInfo.androidVersion || '15.0.0'}"`;
+      } else if (osCohort === 'windows') {
+        platVerVal = `"${slotInfo.winVersion || '15.0.0'}"`;
+      } else if (osCohort === 'mac') {
+        platVerVal = `"${slotInfo.macVersion || '14.6.1'}"`;
+      }
+
+      const memVal = String(slotInfo.memory || 8);
+      const cond = {
+        urlFilter: '*',
+        resourceTypes: [
+          'main_frame',
+          'sub_frame',
+          'xmlhttprequest',
+          'script',
+          'image',
+          'stylesheet',
+          'font',
+          'media',
+          'other',
+        ],
+      };
+      if (whitelistDomains) cond.excludedRequestDomains = whitelistDomains;
+
+      addRules.push({
+        id: DEVICE_HINTS_RULE_ID,
+        priority: 3,
+        action: {
+          type: 'modifyHeaders',
+          requestHeaders: [
+            { header: 'Sec-CH-UA-Model', operation: 'set', value: modelVal },
+            { header: 'Sec-CH-UA-Platform-Version', operation: 'set', value: platVerVal },
+            { header: 'Sec-CH-Device-Memory', operation: 'set', value: memVal },
+            { header: 'Device-Memory', operation: 'set', value: memVal },
           ],
         },
+        condition: cond,
       });
     }
 
     try {
       await chrome.declarativeNetRequest.updateDynamicRules({
-        removeRuleIds: [ACCEPT_LANG_RULE_ID],
+        removeRuleIds: [ACCEPT_LANG_RULE_ID, DEVICE_HINTS_RULE_ID],
         addRules,
       });
     } catch {}
@@ -398,12 +465,14 @@ async function notifyAllTabsConfigUpdated(seedRotated = false) {
 // =========================================================================
 chrome.runtime.onInstalled.addListener(async () => {
   const cfg = await getConfig();
+  const isAndroid = detectHostOsCohort() === 'android';
   if (!cfg.deviceCreatedAt) {
     const initialSlot = pickNextDeviceSlot(-1);
     const initialized = await saveConfig({
       ...cfg,
       deviceSlot: initialSlot,
-      deviceLabel: generateDeviceLabel(initialSlot),
+      seedEpoch: 0,
+      deviceLabel: generateDeviceLabel(initialSlot, isAndroid),
       deviceCreatedAt: Date.now(),
     });
     await syncAllSystems(initialized);
@@ -463,6 +532,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           enabled: resolved.enabled,
           profile: resolved.profile,
           deviceSlot: resolved.deviceSlot,
+          seedEpoch: resolved.seedEpoch,
           region: resolved.region,
           modules: resolved.modules,
           seed,
@@ -520,6 +590,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const tabTelemetry = activeTab ? await getTabTelemetry(activeTab.id) : { vectors: {}, total: 0 };
         const deviceInfo = DEVICE_SLOTS[config.deviceSlot % DEVICE_SLOTS.length] || DEVICE_SLOTS[0];
         const regionInfo = REGION_PRESETS[config.regionPreset] || REGION_PRESETS.auto;
+        const osCohort = detectHostOsCohort();
 
         return {
           ok: true,
@@ -528,6 +599,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           seedShort: formatSeedShort(seed),
           deviceInfo,
           regionInfo,
+          osCohort,
           tabId: activeTab?.id ?? null,
           hostname,
           origin,
@@ -542,12 +614,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case 'GENERATE_NEW_DEVICE': {
         const scope = message.scope || 'site'; // 'site' | 'all' | 'fingerprint_only'
         const current = await getConfig();
+        const isAndroid = detectHostOsCohort() === 'android';
         const nextSlot = pickNextDeviceSlot(current.deviceSlot);
-        const nextLabel = generateDeviceLabel(nextSlot);
+        const nextEpoch = ((current.seedEpoch || 0) + 1) & 7;
+        const nextLabel = generateDeviceLabel(nextSlot, isAndroid);
 
         const nextConfig = await saveConfig({
           ...current,
           deviceSlot: nextSlot,
+          seedEpoch: nextEpoch,
           deviceLabel: nextLabel,
           deviceCreatedAt: Date.now(),
         });
@@ -564,7 +639,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           });
         }
 
-        // 2. Re-register MAIN world content script with new zero-race slot-<N>.js BEFORE reloading
+        // 2. Re-register MAIN world content script with new zero-race slot-<N>.js + epoch-<E>.js + Client Hints DNR BEFORE reloading
         await syncAllSystems(nextConfig);
         await notifyAllTabsConfigUpdated(true);
 
@@ -640,7 +715,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case 'ROTATE_SEED': {
         const config = await getConfig();
-        const nextSeed = await rotateSeed(config);
+        const nextEpoch = ((config.seedEpoch || 0) + 1) & 7;
+        const updated = await saveConfig({ ...config, seedEpoch: nextEpoch });
+        const nextSeed = await rotateSeed(updated);
+        await syncContentScripts(updated);
         await notifyAllTabsConfigUpdated(true);
         return {
           ok: true,

@@ -7,13 +7,9 @@
       "requestHeaders": [
         { "header": "Sec-CH-UA-Full-Version", "operation": "remove" },
         { "header": "Sec-CH-UA-Full-Version-List", "operation": "remove" },
-        { "header": "Sec-CH-UA-Model", "operation": "remove" },
-        { "header": "Sec-CH-UA-Platform-Version", "operation": "remove" },
         { "header": "Sec-CH-UA-Arch", "operation": "remove" },
         { "header": "Sec-CH-UA-Bitness", "operation": "remove" },
         { "header": "Sec-CH-UA-WoW64", "operation": "remove" },
-        { "header": "Device-Memory", "operation": "remove" },
-        { "header": "Sec-CH-Device-Memory", "operation": "remove" },
         { "header": "DPR", "operation": "remove" },
         { "header": "Viewport-Width", "operation": "remove" },
         { "header": "Width", "operation": "remove" }
