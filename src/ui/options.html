@@ -173,28 +173,60 @@
           </div>
         </section>
 
-        <!-- SECTION: IDENTITY & BACKUP -->
+        <!-- SECTION: IDENTITY & DEVICE -->
         <section id="section-identity" class="hidden">
           <header class="page-header">
-            <h2>Identidad criptográfica y respaldo</h2>
-            <p>La semilla maestra genera huellas coherentes por origen y completamente desvinculables entre sitios distintos.</p>
+            <h2>Dispositivo virtual, limpieza y región</h2>
+            <p>Genera un perfil de equipo limpio (limpiando cookies, storage, caché y Service Workers) y opcionalmente alinea zona horaria e idioma con tu VPN/proxy.</p>
           </header>
 
           <div class="panel">
             <div class="panel-header">
               <div>
-                <h3 class="panel-title">Semilla activa (256-bit)</h3>
-                <p class="panel-desc">Rotar la semilla genera inmediatamente una nueva identidad determinista en todos los sitios.</p>
+                <h3 class="panel-title">Dispositivo virtual activo</h3>
+                <p class="panel-desc" id="optDeviceSpecs">Hardware coherente sincronizado a t = 0 ms en ventana principal, iframes y Workers.</p>
               </div>
+              <span class="status-badge active mono" id="optDeviceLabel">Workstation A</span>
             </div>
+
             <div class="seed-box">
               <span class="seed-full mono" id="optSeedFull">Cargando...</span>
-              <button type="button" class="btn btn-primary" id="optRotateSeedBtn">Rotar semilla</button>
+            </div>
+
+            <div class="clean-checks">
+              <label class="check-item"><input type="checkbox" id="chkCleanCookies" checked /> Cookies</label>
+              <label class="check-item"><input type="checkbox" id="chkCleanStorage" checked /> LocalStorage / IndexedDB</label>
+              <label class="check-item"><input type="checkbox" id="chkCleanSW" checked /> Service Workers</label>
+              <label class="check-item"><input type="checkbox" id="chkCleanCache" checked /> Caché HTTP</label>
+            </div>
+            <p class="panel-desc" style="margin-bottom: 12px;">
+              La limpieza elimina rastreadores y sesiones web sin tocar tu historial, marcadores ni contraseñas guardadas.
+            </p>
+
+            <div class="button-group">
+              <button type="button" class="btn btn-primary" id="optNewDeviceCleanBtn">Limpiar y generar nuevo dispositivo</button>
+              <button type="button" class="btn btn-secondary" id="optNewDeviceOnlyBtn">Solo nuevo dispositivo (conservar sesiones)</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Región, zona horaria e idioma (VPN / Proxy)</h3>
+                <p class="panel-desc">Sincroniza <code>Intl</code>, <code>Date.getTimezoneOffset()</code> con horario de verano (DST) exacto, <code>navigator.languages</code>, Workers y la cabecera HTTP <code>Accept-Language</code>.</p>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name">Perfil regional activo</div>
+                <div class="setting-desc">Déjalo en <strong>Automático</strong> si navegas sin VPN para evitar contradicciones entre tu IP y la zona horaria.</div>
+              </div>
+              <select class="select-input" id="regionPresetSelect" aria-label="Perfil regional"></select>
             </div>
 
             <div class="setting-row">
               <div class="setting-info">
-                <div class="setting-name">Política de rotación automática</div>
+                <div class="setting-name">Política de rotación automática de semilla</div>
                 <div class="setting-desc">Define cuándo se renueva automáticamente tu semilla maestra.</div>
               </div>
               <select class="select-input" id="seedRotationSelect" aria-label="Política de rotación de semilla">

@@ -1,9 +1,11 @@
 /**
- * AegisFP — Options Dashboard Controller
+ * AegisFP v2.2 — Options Dashboard Controller
  */
 
 import {
   DEFAULT_CONFIG,
+  DEVICE_SLOTS,
+  REGION_PRESETS,
   MODULE_DEFINITIONS,
   PROFILES,
   VECTOR_LABELS,
@@ -36,8 +38,16 @@ const el = {
   siteProfileDomain: document.getElementById('siteProfileDomain'),
   siteProfileSelect: document.getElementById('siteProfileSelect'),
   siteProfileContainer: document.getElementById('siteProfileContainer'),
+  optDeviceLabel: document.getElementById('optDeviceLabel'),
+  optDeviceSpecs: document.getElementById('optDeviceSpecs'),
   optSeedFull: document.getElementById('optSeedFull'),
-  optRotateSeedBtn: document.getElementById('optRotateSeedBtn'),
+  chkCleanCookies: document.getElementById('chkCleanCookies'),
+  chkCleanStorage: document.getElementById('chkCleanStorage'),
+  chkCleanSW: document.getElementById('chkCleanSW'),
+  chkCleanCache: document.getElementById('chkCleanCache'),
+  optNewDeviceCleanBtn: document.getElementById('optNewDeviceCleanBtn'),
+  optNewDeviceOnlyBtn: document.getElementById('optNewDeviceOnlyBtn'),
+  regionPresetSelect: document.getElementById('regionPresetSelect'),
   seedRotationSelect: document.getElementById('seedRotationSelect'),
   exportConfigBtn: document.getElementById('exportConfigBtn'),
   importConfigBtn: document.getElementById('importConfigBtn'),
@@ -60,7 +70,7 @@ function showToast(msg) {
   el.toast.textContent = msg;
   el.toast.classList.add('visible');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.toast.classList.remove('visible'), 2200);
+  toastTimer = setTimeout(() => el.toast.classList.remove('visible'), 2400);
 }
 
 function sendMsg(payload) {
@@ -73,6 +83,14 @@ function sendMsg(payload) {
       resolve(res || { ok: false });
     });
   });
+}
+
+// Populate regional preset dropdown once
+for (const preset of Object.values(REGION_PRESETS)) {
+  const opt = document.createElement('option');
+  opt.value = preset.id;
+  opt.textContent = preset.label;
+  el.regionPresetSelect.appendChild(opt);
 }
 
 function switchSection(name) {
@@ -225,11 +243,16 @@ function renderConfig() {
     btn.classList.toggle('active', btn.dataset.optProfile === config.profile);
   }
 
+  const slotInfo = DEVICE_SLOTS[config.deviceSlot % DEVICE_SLOTS.length] || DEVICE_SLOTS[0];
+  el.optDeviceLabel.textContent = config.deviceLabel || slotInfo.tag;
+  el.optDeviceSpecs.textContent = `Slot ${slotInfo.slot} · ${slotInfo.cores} cores · ${slotInfo.memory} GB RAM · Cohorte GPU: ${slotInfo.tier}`;
+
   el.webrtcPolicySelect.value = config.webrtcPolicy;
   el.stripClientHintsToggle.checked = Boolean(config.stripClientHints);
   el.sendGpcToggle.checked = Boolean(config.sendGpc);
   el.showBadgeToggle.checked = Boolean(config.showBadge);
   el.logEnabledToggle.checked = Boolean(config.logEnabled);
+  el.regionPresetSelect.value = config.regionPreset || 'auto';
   el.seedRotationSelect.value = config.seedRotation;
 
   renderModules();
@@ -263,34 +286,40 @@ async function loadDiagnostics() {
   el.diagGrid.textContent = '';
   if (!res.ok) return;
 
-  const hasMain = res.registeredScripts.some((s) => s.id === 'aegisfp-main' && s.world === 'MAIN');
+  const mainScript = res.registeredScripts.find((s) => s.id === 'aegisfp-main' && s.world === 'MAIN');
   const hasBridge = res.registeredScripts.some((s) => s.id === 'aegisfp-bridge' && s.world === 'ISOLATED');
-  const mainScript = res.registeredScripts.find((s) => s.id === 'aegisfp-main');
+  const regionInfo = REGION_PRESETS[res.regionPreset] || REGION_PRESETS.auto;
 
   const items = [
     {
       label: 'Inyección MAIN World (document_start)',
-      value: !res.enabled ? 'Pausado por el usuario' : hasMain ? 'Registrado y activo' : 'No registrado',
+      value: !res.enabled
+        ? 'Pausado por el usuario'
+        : mainScript
+        ? `Registrado y activo (slot-${res.deviceSlot}.js)`
+        : 'No registrado',
     },
     {
       label: 'Puente ISOLATED World',
       value: !res.enabled ? 'Pausado por el usuario' : hasBridge ? 'Registrado y activo' : 'No registrado',
     },
     {
+      label: 'Dispositivo virtual activo',
+      value: `${res.deviceLabel} · ${res.seedShort}`,
+    },
+    {
+      label: 'Región / Accept-Language DNR',
+      value: regionInfo.id === 'auto'
+        ? 'Automático (sistema real)'
+        : `${regionInfo.timeZone} (${res.dynamicRulesCount} regla HTTP)`,
+    },
+    {
       label: 'Política WebRTC nativa',
       value: `${res.webrtc.value} (${res.webrtc.levelOfControl})`,
     },
     {
-      label: 'Reglas HTTP activas (DNR)',
-      value: res.dnrRulesets.length ? res.dnrRulesets.join(', ') : 'Ninguna activa',
-    },
-    {
-      label: 'Exclusiones nativas (excludeMatches)',
-      value: `${mainScript ? mainScript.excludeCount : 0} patrones activos`,
-    },
-    {
-      label: 'Semilla activa',
-      value: res.seedShort,
+      label: 'Reglas HTTP estáticas & exclusiones',
+      value: `${res.dnrRulesets.length ? res.dnrRulesets.join(', ') : 'Sin DNR estático'} · ${mainScript ? mainScript.excludeCount : 0} excl.`,
     },
   ];
 
@@ -363,6 +392,33 @@ async function loadLogs() {
   }
 }
 
+async function triggerNewDevice(scope) {
+  const cleanOptions = {
+    cookies: el.chkCleanCookies.checked,
+    storage: el.chkCleanStorage.checked,
+    serviceWorkers: el.chkCleanSW.checked,
+    cache: el.chkCleanCache.checked,
+  };
+  const res = await sendMsg({
+    type: 'GENERATE_NEW_DEVICE',
+    scope,
+    cleanOptions,
+    reloadTab: false,
+  });
+  if (res.ok) {
+    config = res.config;
+    el.optSeedFull.textContent = res.seed;
+    renderConfig();
+    showToast(
+      scope === 'all'
+        ? `Dispositivo limpiado · Nuevo perfil: ${config.deviceLabel}`
+        : `Nuevo perfil generado: ${config.deviceLabel}`
+    );
+  } else {
+    showToast('No se pudo generar el nuevo perfil');
+  }
+}
+
 // Event Bindings
 for (const btn of el.optProfileBtns) {
   btn.addEventListener('click', async () => {
@@ -421,12 +477,12 @@ el.siteProfileForm.addEventListener('submit', async (e) => {
   await saveAndRender({ ...config, siteProfiles: next }, `Perfil ${PROFILES[prof]?.label} asignado a ${norm}`);
 });
 
-el.optRotateSeedBtn.addEventListener('click', async () => {
-  const res = await sendMsg({ type: 'ROTATE_SEED' });
-  if (res.ok) {
-    el.optSeedFull.textContent = res.seed;
-    showToast('Semilla rotada con éxito');
-  }
+el.optNewDeviceCleanBtn.addEventListener('click', () => triggerNewDevice('all'));
+el.optNewDeviceOnlyBtn.addEventListener('click', () => triggerNewDevice('fingerprint_only'));
+
+el.regionPresetSelect.addEventListener('change', () => {
+  const regionPreset = el.regionPresetSelect.value;
+  saveAndRender({ ...config, regionPreset }, 'Región y zona horaria actualizadas');
 });
 
 el.seedRotationSelect.addEventListener('change', () => {
@@ -493,7 +549,6 @@ el.clearLogsBtn.addEventListener('click', async () => {
 
 el.logFilterInput.addEventListener('input', renderLogs);
 
-// Initialize
 const initialHash = (window.location.hash || '').replace(/^#/, '');
 if (initialHash && sections[initialHash]) {
   switchSection(initialHash);

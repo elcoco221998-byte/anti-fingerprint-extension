@@ -208,7 +208,7 @@ async function main() {
     // 6. Verify Popup & Options pages load with ZERO runtime errors & valid diagnostics
     const popupCheck = await openAndEval(
       `chrome-extension://${extId}/src/ui/popup.html`,
-      '({ title: document.title, seed: document.getElementById("seedShort")?.textContent, activeBtn: document.querySelector(".segmented-btn.active")?.dataset?.profile })'
+      '({ title: document.title, seed: document.getElementById("seedShort")?.textContent, deviceLabel: document.getElementById("deviceLabel")?.textContent, activeBtn: document.querySelector(".segmented-btn.active")?.dataset?.profile })'
     );
     assert.deepEqual(popupCheck.exceptions, [], `Popup runtime errors: ${popupCheck.exceptions.join('; ')}`);
     assert.ok(popupCheck.value.seed && !popupCheck.value.seed.includes('----'), `Popup seed did not load: ${popupCheck.value.seed}`);
@@ -224,7 +224,49 @@ async function main() {
     assert.match(optionsCheck.value.diagText, /Registrado y activo/, 'Diagnostics must confirm MAIN & ISOLATED scripts registered');
     console.log('[E2E] Options UI & Diagnostics check PASSED!');
 
-    console.log('\n✅ ALL REAL-CHROME E2E & STEALTH AUDIT CHECKS PASSED!');
+    // 7. Test "Generate New Device + Clean Sweep": plant cookie + localStorage on Origin 1, run GENERATE_NEW_DEVICE, verify wiped + new fingerprint!
+    await openAndEval(
+      origin1Url,
+      '(() => { localStorage.setItem("aegis_e2e_tracker", "dirty-123"); document.cookie = "aegis_uid=old_device; path=/"; return { ls: localStorage.getItem("aegis_e2e_tracker"), ck: document.cookie }; })()'
+    );
+
+    const newDevRes = await openAndEval(
+      `chrome-extension://${extId}/src/ui/options.html`,
+      `new Promise((resolve) => chrome.runtime.sendMessage({ type: "GENERATE_NEW_DEVICE", scope: "site", origin: ${JSON.stringify(`http://127.0.0.1:${port1}`)}, reloadTab: false }, resolve))`
+    );
+    assert.equal(newDevRes.value?.ok, true, 'GENERATE_NEW_DEVICE must succeed');
+    assert.equal(newDevRes.value?.cleanResult?.cleaned, true, 'Site tracking data must be cleaned via browsingData');
+    await sleep(400);
+
+    const afterClean = await openAndEval(
+      origin1Url,
+      '(async () => { const audit = await window.__runStealthAudit(); return { ls: localStorage.getItem("aegis_e2e_tracker"), ck: document.cookie, canvasSample: audit.metrics.canvasSample, audioSum: audit.metrics.audioSum }; })()'
+    );
+    assert.equal(afterClean.value.ls, null, 'localStorage MUST be wiped after New Device clean sweep');
+    assert.equal(afterClean.value.ck.includes('old_device'), false, 'Cookies MUST be wiped after New Device clean sweep');
+    assert.notEqual(afterClean.value.canvasSample, run1.value.metrics.canvasSample, 'Canvas fingerprint MUST rotate on New Device');
+    assert.notEqual(afterClean.value.audioSum, run1.value.metrics.audioSum, 'Audio fingerprint MUST rotate on New Device');
+    console.log('[E2E] New Device Clean Sweep (cookies + localStorage wiped + fresh identity) PASSED!');
+
+    // 8. Test DST-accurate Regional Timezone & Locale engine (America/New_York: Jan=300 EST, Jul=240 EDT)
+    await openAndEval(
+      `chrome-extension://${extId}/src/ui/options.html`,
+      'new Promise((resolve) => chrome.runtime.sendMessage({ type: "GET_POPUP_STATE" }, (st) => chrome.runtime.sendMessage({ type: "UPDATE_CONFIG", config: { ...st.config, regionPreset: "us_east" } }, resolve)))'
+    );
+    await sleep(300);
+
+    const tzCheck = await openAndEval(
+      origin1Url,
+      '({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone, janOff: new Date(Date.UTC(2026, 0, 15, 12, 0)).getTimezoneOffset(), julOff: new Date(Date.UTC(2026, 6, 15, 12, 0)).getTimezoneOffset(), lang: navigator.language, langs: Array.from(navigator.languages) })'
+    );
+    assert.equal(tzCheck.value.tz, 'America/New_York');
+    assert.equal(tzCheck.value.janOff, 300, 'January EST offset must be +300 min');
+    assert.equal(tzCheck.value.julOff, 240, 'July EDT offset must be +240 min (exact DST!)');
+    assert.equal(tzCheck.value.lang, 'en-US');
+    assert.equal(tzCheck.value.langs[0], 'en-US');
+    console.log('[E2E] DST-accurate Timezone & Locale engine PASSED:', tzCheck.value);
+
+    console.log('\n✅ ALL REAL-CHROME E2E, NEW DEVICE CLEANER & ELITE STEALTH CHECKS PASSED!');
   } finally {
     const exitPromise = new Promise((resolve) => chrome.once('exit', resolve));
     chrome.kill('SIGTERM');

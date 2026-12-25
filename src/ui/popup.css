@@ -130,7 +130,7 @@ body {
   letter-spacing: 0;
 }
 
-/* Identity Row */
+/* Identity & Virtual Device Row */
 .identity-row {
   display: flex;
   align-items: center;
@@ -142,18 +142,75 @@ body {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
-.seed-label {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.seed-value {
-  font-size: 13px;
+.device-title {
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text-primary);
-  letter-spacing: 0.04em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-specs {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.clean-drawer {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.clean-drawer-title {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-bottom: 7px;
+}
+
+.clean-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.clean-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  text-align: left;
+  transition: background var(--transition), border-color var(--transition);
+}
+
+.clean-option:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.clean-option strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.clean-option span {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+
+.clean-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .spin-icon {

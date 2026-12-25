@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>AegisFP v2.1 Red-Team Stealth Audit Fixture</title>
+    <title>AegisFP v2.2 Elite Red-Team Stealth Audit Fixture</title>
   </head>
   <body>
     <div id="probeBox" style="font-family: sans-serif; font-size: 16px; width: 180.5px; padding: 6px;">
@@ -22,7 +22,7 @@
         }
 
         // 1. Zero leaked globals & zero injected <script> DOM traces
-        safe('noBootGlobal', () => !('__aegis_boot__' in window));
+        safe('noBootOrSlotGlobal', () => !('__aegis_boot__' in window) && !('__aegis_slot__' in window));
         safe('noInjectedScriptTags', () => document.querySelectorAll('script').length === 1);
 
         // 2. V8 Stealth / CreepJS lie checks on patched functions & getters
@@ -35,10 +35,13 @@
           ['textWidthGet', Object.getOwnPropertyDescriptor(TextMetrics.prototype, 'width').get],
           ['glGetParameter', WebGLRenderingContext.prototype.getParameter],
           ['getChannelData', AudioBuffer.prototype.getChannelData],
+          ['copyToChannel', AudioBuffer.prototype.copyToChannel],
           ['getBoundingClientRect', Element.prototype.getBoundingClientRect],
           ['rectWidthGet', Object.getOwnPropertyDescriptor(DOMRectReadOnly.prototype, 'width').get],
+          ['rectMutWidthGet', Object.getOwnPropertyDescriptor(DOMRect.prototype, 'width').get],
           ['hwGet', Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get],
           ['iframeCWGet', Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get],
+          ['tzOffset', Date.prototype.getTimezoneOffset],
         ];
 
         safe('allNativeToString', () => fns.every(([, fn]) => /\[native code\]/.test(fn.toString())));
@@ -66,7 +69,7 @@
           try { Function.prototype.toString.call({}); return false; } catch (e) { return e instanceof TypeError; }
         });
 
-        // 3. Red-Team Error.stack sanitization (zero chrome-extension:// or main.js stack frames!)
+        // 3. Error.stack + V8 Error.prepareStackTrace spy immunity
         safe('errorStackZeroExtensionLeak', () => {
           const triggers = [
             () => Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get.call({}),
@@ -92,17 +95,53 @@
           return true;
         });
 
-        // 4. Canvas 2D: solid canary passes, rich drawing deterministic, AND sub-region pixel parity!
-        safe('canvasSolidCanaryUntouched', () => {
+        safe('prepareStackTraceSpyBlocked', () => {
+          let sawExtension = false;
+          const prev = Error.prepareStackTrace;
+          const spy = (err, frames) => {
+            for (const f of frames) {
+              const fn = String((f && f.getFileName && f.getFileName()) || '');
+              if (/chrome-extension:\/\/|main\.js/i.test(fn)) sawExtension = true;
+            }
+            return 'spy-formatted';
+          };
+          Error.prepareStackTrace = spy;
+          try {
+            Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get.call({});
+          } catch (e) {
+            void e.stack;
+          } finally {
+            const restoredCorrectly = Error.prepareStackTrace === spy;
+            Error.prepareStackTrace = prev;
+            if (!restoredCorrectly) return false;
+          }
+          return !sawExtension;
+        });
+
+        // 4. Canvas 2D: solid canary + hard-edge 2-color grid canary untouched, rich text/gradient deterministic + crop parity!
+        safe('canvasSolidAndHardGridCanariesUntouched', () => {
           const c = document.createElement('canvas');
-          c.width = 24;
-          c.height = 24;
+          c.width = 40;
+          c.height = 40;
           const ctx = c.getContext('2d');
-          ctx.fillStyle = 'rgb(180, 50, 90)';
-          ctx.fillRect(0, 0, 24, 24);
-          const d = ctx.getImageData(0, 0, 24, 24).data;
-          for (let i = 0; i < d.length; i += 4) {
-            if (d[i] !== 180 || d[i + 1] !== 50 || d[i + 2] !== 90 || d[i + 3] !== 255) return false;
+          // Draw sharp 2-color hard-edged 10x10 checkerboard (CreepJS known-pixel grid trap!)
+          for (let y = 0; y < 4; y++) {
+            for (let x = 0; x < 4; x++) {
+              ctx.fillStyle = (x + y) % 2 === 0 ? 'rgb(255, 0, 0)' : 'rgb(0, 0, 255)';
+              ctx.fillRect(x * 10, y * 10, 10, 10);
+            }
+          }
+          const d = ctx.getImageData(0, 0, 40, 40).data;
+          for (let py = 0; py < 40; py++) {
+            for (let px = 0; px < 40; px++) {
+              const idx = (py * 40 + px) * 4;
+              const isRed = (Math.floor(px / 10) + Math.floor(py / 10)) % 2 === 0;
+              if (isRed) {
+                if (d[idx] !== 255 || d[idx + 1] !== 0 || d[idx + 2] !== 0 || d[idx + 3] !== 255) return false;
+              } else {
+                if (d[idx] !== 0 || d[idx + 1] !== 0 || d[idx + 2] !== 255 || d[idx + 3] !== 255) return false;
+              }
+            }
           }
           return true;
         });
@@ -126,7 +165,6 @@
           results.metrics.canvasHashLen = u1.length;
           results.metrics.canvasSample = u1.slice(-64);
 
-          // Compare full getImageData vs cropped sub-region (20, 10, 80, 40) on interior pixels
           const full = ctx.getImageData(0, 0, 220, 60);
           const crop = ctx.getImageData(20, 10, 80, 40);
           let parityOk = true;
@@ -164,10 +202,10 @@
           );
         });
 
-        // 6. WebGL coherent GPU profile
+        // 6. WebGL auth gate (unrequested extension returns null!) + coherent GPU once enabled
         let mainWebglVendor = null;
         let mainWebglRenderer = null;
-        safe('webglCheck', () => {
+        safe('webglAuthGateAndProfile', () => {
           const c = document.createElement('canvas');
           const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
           if (!gl) {
@@ -175,6 +213,12 @@
             return true;
           }
           results.metrics.webglAvailable = true;
+          // Before requesting WEBGL_debug_renderer_info, Chrome returns null!
+          const beforeExt = gl.getParameter(0x9245);
+          if (beforeExt !== null) {
+            results.errors.push('WebGL leaked vendor before getExtension: ' + beforeExt);
+            return false;
+          }
           const ext = gl.getExtension('WEBGL_debug_renderer_info');
           if (!ext) return true;
           mainWebglVendor = gl.getParameter(ext.UNMASKED_VENDOR_WEBGL);
@@ -184,9 +228,18 @@
           return typeof mainWebglVendor === 'string' && typeof mainWebglRenderer === 'string' && mainWebglRenderer.length > 5;
         });
 
-        // 7. AudioContext deterministic
+        // 7. AudioContext deterministic + copyToChannel write/readback canary safe
         try {
           const ac = new OfflineAudioContext(1, 1024, 44100);
+          // Canary: manual copyToChannel buffer MUST return exact written floats
+          const manualBuf = ac.createBuffer(1, 128, 44100);
+          const known = new Float32Array(128);
+          for (let i = 0; i < 128; i++) known[i] = (i + 1) * 0.005;
+          manualBuf.copyToChannel(known, 0);
+          const readBack = manualBuf.getChannelData(0);
+          results.checks.audioCopyToChannelCanarySafe = known.every((v, i) => v === readBack[i]);
+
+          // Rendered oscillator graph MUST be deterministic
           const osc = ac.createOscillator();
           osc.type = 'triangle';
           osc.frequency.value = 1000;
@@ -208,7 +261,7 @@
           const r = box.getBoundingClientRect();
           const list = box.getClientRects();
           const lenGetter = Object.getOwnPropertyDescriptor(DOMRectList.prototype, 'length').get;
-          const nativeLen = lenGetter.call(list); // Fails with Illegal invocation if list is a fake JS object!
+          const nativeLen = lenGetter.call(list);
           const manual = new DOMRect(1, 2, 3, 4);
           results.metrics.rectWidth = r.width;
           return (
@@ -256,12 +309,11 @@
           results.errors.push('mediaDevices: ' + err.message);
         }
 
-        // 11. Multi-level nested iframes (parent -> child -> grandchild) + srcdoc adoption + cross-realm toString!
+        // 11. Multi-level nested iframes + cross-realm toString
         safe('nestedIframeAndSrcdocStealth', () => {
           const iframe1 = document.createElement('iframe');
           document.body.appendChild(iframe1);
           const iw1 = iframe1.contentWindow;
-
           const iframe2 = iw1.document.createElement('iframe');
           iw1.document.body.appendChild(iframe2);
           const iw2 = iframe2.contentWindow;
@@ -282,7 +334,7 @@
           return sameHW && sameMem && cross1 && cross2;
         });
 
-        // 12. Worker constructor stealth + Classic Blob (HW + WebGL) + Module Blob + Data URL Worker coherence!
+        // 12. Worker constructor stealth + Classic Blob (HW + WebGL) + Module Blob + Data URL Worker coherence
         safe('workerConstructorStealth', () => {
           const isNativeStr = /\[native code\]/.test(window.Worker.toString());
           const hasProto = window.Worker.prototype && window.Worker.prototype.constructor === window.Worker;
@@ -308,11 +360,12 @@
 
         try {
           const classicCode = `
-            let glVendor = null, glRenderer = null;
+            let glVendor = null, glRenderer = null, glBeforeExt = 'unset';
             try {
               const oc = new OffscreenCanvas(32, 32);
               const gl = oc.getContext('webgl');
               if (gl) {
+                glBeforeExt = gl.getParameter(0x9245);
                 const ext = gl.getExtension('WEBGL_debug_renderer_info');
                 if (ext) {
                   glVendor = gl.getParameter(ext.UNMASKED_VENDOR_WEBGL);
@@ -323,6 +376,7 @@
             postMessage({
               cores: navigator.hardwareConcurrency,
               mem: navigator.deviceMemory,
+              glBeforeExt,
               glVendor,
               glRenderer,
               ts: Function.prototype.toString.call(Object.getOwnPropertyDescriptor(WorkerNavigator.prototype, "hardwareConcurrency").get)
@@ -350,7 +404,7 @@
           const glMatch =
             !mainWebglRenderer ||
             !classicRes.glRenderer ||
-            (classicRes.glVendor === mainWebglVendor && classicRes.glRenderer === mainWebglRenderer);
+            (classicRes.glBeforeExt === null && classicRes.glVendor === mainWebglVendor && classicRes.glRenderer === mainWebglRenderer);
 
           results.checks.workerFullCoherence =
             classicRes.cores === navigator.hardwareConcurrency &&

@@ -1,5 +1,5 @@
 /**
- * AegisFP — Popup Controller
+ * AegisFP v2.2 — Popup Controller
  */
 
 import { PROFILES, VECTOR_LABELS } from '../shared/constants.js';
@@ -19,7 +19,13 @@ const el = {
   profileSummary: document.getElementById('profileSummary'),
   profileButtons: Array.from(document.querySelectorAll('[data-profile]')),
   seedShort: document.getElementById('seedShort'),
-  rotateSeedBtn: document.getElementById('rotateSeedBtn'),
+  deviceLabel: document.getElementById('deviceLabel'),
+  deviceSpecs: document.getElementById('deviceSpecs'),
+  newDeviceMenuBtn: document.getElementById('newDeviceMenuBtn'),
+  newDeviceDrawer: document.getElementById('newDeviceDrawer'),
+  cleanSiteBtn: document.getElementById('cleanSiteBtn'),
+  cleanAllBtn: document.getElementById('cleanAllBtn'),
+  rotateOnlyBtn: document.getElementById('rotateOnlyBtn'),
   rotateIcon: document.getElementById('rotateIcon'),
   totalProbes: document.getElementById('totalProbes'),
   vectorList: document.getElementById('vectorList'),
@@ -38,7 +44,7 @@ function showToast(text) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.toast.classList.remove('visible');
-  }, 2100);
+  }, 2400);
 }
 
 function sendMsg(payload) {
@@ -56,23 +62,23 @@ function sendMsg(payload) {
 function render(state) {
   if (!state || !state.ok) return;
   currentState = state;
-  const { config, seedShort, hostname, isWebPage, whitelisted, tabTelemetry } = state;
+  const { config, seedShort, deviceInfo, regionInfo, hostname, isWebPage, whitelisted, tabTelemetry } = state;
 
-  // Global status
   el.globalToggle.checked = config.enabled;
   el.root.classList.toggle('paused-overlay', !config.enabled);
   el.globalStatusBadge.className = `status-badge ${config.enabled ? 'active' : 'muted'}`;
   el.globalStatusText.textContent = config.enabled ? 'Activo' : 'Pausado';
 
-  // Site section
   if (!isWebPage) {
     el.siteHost.textContent = 'Página interna del navegador';
     el.siteStatusBadge.className = 'status-badge muted';
     el.siteStatusText.textContent = 'No aplicable';
     el.whitelistBtn.classList.add('hidden');
+    el.cleanSiteBtn.disabled = true;
   } else {
     el.siteHost.textContent = hostname;
     el.whitelistBtn.classList.remove('hidden');
+    el.cleanSiteBtn.disabled = false;
     if (!config.enabled) {
       el.siteStatusBadge.className = 'status-badge muted';
       el.siteStatusText.textContent = 'Protección pausada';
@@ -88,6 +94,14 @@ function render(state) {
     }
   }
 
+  // Virtual device info
+  el.seedShort.textContent = seedShort;
+  el.deviceLabel.textContent = config.deviceLabel || (deviceInfo ? deviceInfo.tag : 'Dispositivo virtual');
+  const regionTag = regionInfo && regionInfo.id !== 'auto' ? ` · ${regionInfo.locale}` : '';
+  if (deviceInfo) {
+    el.deviceSpecs.textContent = `${deviceInfo.cores} cores · ${deviceInfo.memory} GB RAM · Slot ${deviceInfo.slot}${regionTag}`;
+  }
+
   // Profile selector
   const isCustom = config.profile === 'custom';
   el.customBadge.classList.toggle('hidden', !isCustom);
@@ -99,9 +113,6 @@ function render(state) {
   } else if (PROFILES[config.profile]) {
     el.profileSummary.textContent = PROFILES[config.profile].summary;
   }
-
-  // Seed
-  el.seedShort.textContent = seedShort;
 
   // Telemetry
   const vectors = (tabTelemetry && tabTelemetry.vectors) || {};
@@ -120,14 +131,11 @@ function render(state) {
     for (const [vec, count] of entries) {
       const chip = document.createElement('span');
       chip.className = 'vector-chip';
-
       const name = document.createElement('span');
       name.textContent = VECTOR_LABELS[vec] || vec;
-
       const badge = document.createElement('span');
       badge.className = 'vector-count mono';
       badge.textContent = String(count);
-
       chip.append(name, badge);
       el.vectorList.appendChild(chip);
     }
@@ -137,6 +145,36 @@ function render(state) {
 async function refresh() {
   const state = await sendMsg({ type: 'GET_POPUP_STATE' });
   render(state);
+}
+
+async function executeNewDevice(scope) {
+  if (!currentState) return;
+  el.rotateIcon.classList.add('spinning');
+  el.newDeviceDrawer.classList.add('hidden');
+
+  const res = await sendMsg({
+    type: 'GENERATE_NEW_DEVICE',
+    scope,
+    origin: currentState.origin || '',
+    tabId: currentState.tabId,
+    reloadTab: scope !== 'fingerprint_only' && currentState.isWebPage,
+  });
+
+  setTimeout(() => el.rotateIcon.classList.remove('spinning'), 380);
+
+  if (res.ok) {
+    if (scope === 'site') {
+      showToast('Sitio limpiado · Nuevo dispositivo activo');
+    } else if (scope === 'all') {
+      showToast('Limpieza total · Nuevo dispositivo activo');
+    } else {
+      showToast('Nuevo dispositivo generado');
+      if (currentState.isWebPage) el.reloadBanner.classList.remove('hidden');
+    }
+    await refresh();
+  } else {
+    showToast('Error al generar nuevo dispositivo');
+  }
 }
 
 // Event Listeners
@@ -153,6 +191,14 @@ el.globalToggle.addEventListener('change', async () => {
     await refresh();
   }
 });
+
+el.newDeviceMenuBtn.addEventListener('click', () => {
+  el.newDeviceDrawer.classList.toggle('hidden');
+});
+
+el.cleanSiteBtn.addEventListener('click', () => executeNewDevice('site'));
+el.cleanAllBtn.addEventListener('click', () => executeNewDevice('all'));
+el.rotateOnlyBtn.addEventListener('click', () => executeNewDevice('fingerprint_only'));
 
 for (const btn of el.profileButtons) {
   btn.addEventListener('click', async () => {
@@ -181,19 +227,8 @@ el.whitelistBtn.addEventListener('click', async () => {
 
 el.reloadTabBtn.addEventListener('click', async () => {
   if (currentState && typeof currentState.tabId === 'number') {
-    await chrome.tabs.reload(currentState.tabId);
+    await chrome.tabs.reload(currentState.tabId, { bypassCache: true });
     window.close();
-  }
-});
-
-el.rotateSeedBtn.addEventListener('click', async () => {
-  el.rotateIcon.classList.add('spinning');
-  const res = await sendMsg({ type: 'ROTATE_SEED' });
-  setTimeout(() => el.rotateIcon.classList.remove('spinning'), 380);
-  if (res.ok) {
-    el.seedShort.textContent = res.seedShort;
-    showToast('Nueva identidad generada');
-    if (currentState?.isWebPage) el.reloadBanner.classList.remove('hidden');
   }
 });
 

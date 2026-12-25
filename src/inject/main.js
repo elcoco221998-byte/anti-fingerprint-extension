@@ -1,26 +1,34 @@
 /**
- * AegisFP v2.1 ("Ghost Core") — Stealth Anti-Fingerprinting Engine (MAIN World)
+ * AegisFP v2.2 ("Phantom Device") — Elite Stealth Anti-Fingerprinting Engine (MAIN World)
  *
  * Executed synchronously at document_start before any page script.
  *
  * Stealth guarantees:
  * - Zero globals leaked, zero DOM mutations, zero Proxy traps
- * - V8 shorthand-method & native-constructor masking (passes cyclic __proto__, new, .prototype, descriptors)
- * - Automatic Error.stack sanitization (strips all extension & internal wrapper frames on native throws)
- * - Native C++ instance preservation via WeakMap prototype overrides (DOMRectReadOnly, TextMetrics, MediaDeviceInfo, BatteryManager)
- * - Pixel-exact local edge-aware Canvas 2D / OffscreenCanvas perturbation (sub-region getImageData === toDataURL === toBlob)
- * - Recursive multi-level same-origin iframe adoption into ONE shared closure & nativeStringMap
- * - Full Blob/Data Worker coherence (classic & module): syncs hardwareConcurrency, deviceMemory, WebGL GPU, and OffscreenCanvas seed
+ * - Synchronous zero-race profile + virtual hardware slot bootstrap (slot-0..7.js)
+ * - V8 shorthand-method & native-constructor masking (cyclic __proto__, new, .prototype, descriptors)
+ * - Error.stack + V8 Error.prepareStackTrace trap immunity (zero CallSite/extension leaks)
+ * - Native C++ instance preservation via WeakMap prototype overrides (DOMRect, DOMRectList, TextMetrics, MediaDeviceInfo, BatteryManager)
+ * - True anti-aliased edge-only local Canvas perturbation (passes hard-edge 2-color grid canaries + crop parity)
+ * - WebGL WEBGL_debug_renderer_info enablement check (returns null verbatim if extension not enabled)
+ * - AudioBuffer copyToChannel exclusion (passes JS write-readback audio canaries)
+ * - Optional DST-accurate IANA Timezone + Locale engine (Date.getTimezoneOffset matches Intl across Jan/Jul DST)
+ * - Recursive multi-level same-origin iframe adoption + full classic/module/data Worker coherence
  */
 (() => {
   'use strict';
 
-  // Read and immediately erase the zero-race bootstrap preset hint (runs before any page code).
+  // Read and immediately erase the zero-race bootstrap hints (run before any page script exists).
   let bootProfile = 'balanced';
+  let bootSlot = 0;
   try {
     if (typeof globalThis.__aegis_boot__ === 'string') {
       bootProfile = globalThis.__aegis_boot__;
       delete globalThis.__aegis_boot__;
+    }
+    if (typeof globalThis.__aegis_slot__ === 'number' && Number.isInteger(globalThis.__aegis_slot__)) {
+      bootSlot = globalThis.__aegis_slot__ & 7;
+      delete globalThis.__aegis_slot__;
     }
   } catch {}
 
@@ -35,7 +43,7 @@
       let cursor = rootWin;
       while (cursor.parent && cursor.parent !== cursor) {
         try {
-          void cursor.parent.document; // Throws SecurityError if cross-origin
+          void cursor.parent.document;
           ancestor = cursor.parent;
           cursor = cursor.parent;
         } catch {
@@ -61,7 +69,7 @@
   } catch {}
 
   // =========================================================================
-  // 1. CAPTURE NATIVE INTRINSICS & SELF SCRIPT URL FOR STACK SANITIZATION
+  // 1. CAPTURE NATIVE INTRINSICS & STACK SANITIZATION (Error.prepareStackTrace SAFE)
   // =========================================================================
   const Obj = Object;
   const defineProperty = Obj.defineProperty;
@@ -69,6 +77,7 @@
   const getOwnPropertyDescriptors = Obj.getOwnPropertyDescriptors;
   const getOwnPropertyNames = Obj.getOwnPropertyNames;
   const getPrototypeOf = Obj.getPrototypeOf;
+  const objFreeze = Obj.freeze;
   const reflectApply = Reflect.apply;
   const reflectConstruct = Reflect.construct;
   const jsonStringify = JSON.stringify;
@@ -77,6 +86,7 @@
   const mathFloor = Math.floor;
   const mathMin = Math.min;
   const mathMax = Math.max;
+  const mathAbs = Math.abs;
   const mathRound = Math.round;
   const strIncludes = String.prototype.includes;
   const strSplit = String.prototype.split;
@@ -84,6 +94,8 @@
   const NativeWeakMap = WeakMap;
   const NativeWeakSet = WeakSet;
   const NativeMap = Map;
+  const NativeDate = Date;
+  const NativeIntlDTF = rootWin.Intl && rootWin.Intl.DateTimeFormat ? rootWin.Intl.DateTimeFormat : null;
   const NativeCustomEvent = rootWin.CustomEvent;
   const nativeAddEventListener = EventTarget.prototype.addEventListener;
   const nativeDispatchEvent = EventTarget.prototype.dispatchEvent;
@@ -104,7 +116,6 @@
     ? origCrypto.getRandomValues.bind(origCrypto)
     : null;
 
-  // Capture our own script URL/filename once so we can strip any internal stack frames on thrown native errors
   const selfStackMarker = (() => {
     try {
       const stack = new Error().stack || '';
@@ -116,32 +127,50 @@
     return 'chrome-extension://';
   })();
 
-  function sanitizeErrorStack(err) {
+  /**
+   * Sanitizes Error.stack AND shields against V8 Error.prepareStackTrace spy traps.
+   */
+  function sanitizeErrorStack(err, realmWin) {
     if (!err || typeof err !== 'object') return err;
+    const ErrCtor = (realmWin && realmWin.Error) || rootWin.Error;
+    let prevPrepare;
+    let hadPrepare = false;
     try {
-      const stack = err.stack;
-      if (typeof stack !== 'string') return err;
-      const lines = reflectApply(strSplit, stack, ['\n']);
-      const cleaned = [];
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        if (
-          i > 0 &&
-          (reflectApply(strIncludes, line, [selfStackMarker]) ||
-            reflectApply(strIncludes, line, ['chrome-extension://']) ||
-            reflectApply(strIncludes, line, ['src/inject/main.js']))
-        ) {
-          continue;
+      if (ErrCtor && 'prepareStackTrace' in ErrCtor) {
+        prevPrepare = ErrCtor.prepareStackTrace;
+        if (prevPrepare !== undefined) {
+          hadPrepare = true;
+          ErrCtor.prepareStackTrace = undefined;
         }
-        cleaned.push(line);
       }
-      defineProperty(err, 'stack', {
-        value: reflectApply(arrJoin, cleaned, ['\n']),
-        writable: true,
-        enumerable: false,
-        configurable: true,
-      });
-    } catch {}
+      const stack = err.stack;
+      if (typeof stack === 'string') {
+        const lines = reflectApply(strSplit, stack, ['\n']);
+        const cleaned = [];
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          if (
+            i > 0 &&
+            (reflectApply(strIncludes, line, [selfStackMarker]) ||
+              reflectApply(strIncludes, line, ['chrome-extension://']) ||
+              reflectApply(strIncludes, line, ['src/inject/main.js']))
+          ) {
+            continue;
+          }
+          cleaned.push(line);
+        }
+        defineProperty(err, 'stack', {
+          value: reflectApply(arrJoin, cleaned, ['\n']),
+          writable: true,
+          enumerable: false,
+          configurable: true,
+        });
+      }
+    } catch {} finally {
+      if (hadPrepare) {
+        try { ErrCtor.prepareStackTrace = prevPrepare; } catch {}
+      }
+    }
     return err;
   }
 
@@ -149,12 +178,14 @@
   const nativeStringMap = new NativeWeakMap();
   const patchedRealms = new NativeWeakSet();
   const noisedAudioBuffers = new NativeWeakSet();
+  const userWrittenAudioBuffers = new NativeWeakSet();
   const rectOverrides = new NativeWeakMap();
   const textMetricsOverrides = new NativeWeakMap();
   const mediaDeviceOverrides = new NativeWeakMap();
   const patchedMediaDeviceProtos = new NativeWeakSet();
   const patchedBatteryProtos = new NativeWeakSet();
   const blobUrlMap = new NativeMap();
+  const tzOffsetFormatterCache = new NativeMap();
 
   // =========================================================================
   // 2. DETERMINISTIC PRNG (FNV-1a + SplitMix32 + xoshiro128**)
@@ -232,7 +263,7 @@
   }
 
   // =========================================================================
-  // 3. LIVE SEALED STATE & OS-COHERENT HARDWARE COHORTS
+  // 3. LIVE SEALED STATE, CURATED DEVICE SLOTS & OS-COHERENT GPU COHORTS
   // =========================================================================
   const PRESET_MODULES = {
     subtle: {
@@ -252,6 +283,18 @@
     },
   };
 
+  // Curated hardware slots matching constants.js DEVICE_SLOTS (0..7)
+  const HARDWARE_SLOTS = [
+    { cores: 8, memory: 8, gpuIndex: 0 },
+    { cores: 4, memory: 8, gpuIndex: 1 },
+    { cores: 8, memory: 8, gpuIndex: 2 },
+    { cores: 8, memory: 8, gpuIndex: 3 },
+    { cores: 4, memory: 4, gpuIndex: 0 },
+    { cores: 8, memory: 8, gpuIndex: 4 },
+    { cores: 4, memory: 8, gpuIndex: 1 },
+    { cores: 8, memory: 8, gpuIndex: 2 },
+  ];
+
   function getOriginKey() {
     try {
       if (rootWin.location && rootWin.location.origin && rootWin.location.origin !== 'null') {
@@ -265,14 +308,16 @@
   }
 
   const originKey = getOriginKey();
-  const initialDay = new Date().toISOString().slice(0, 10);
+  const initialDay = new NativeDate().toISOString().slice(0, 10);
 
   const state = {
     enabled: true,
     profile: PRESET_MODULES[bootProfile] ? bootProfile : 'balanced',
+    deviceSlot: bootSlot,
+    region: { timeZone: null, locale: null, languages: null },
     modules: { ...(PRESET_MODULES[bootProfile] || PRESET_MODULES.balanced) },
-    seed: `boot|${initialDay}|${originKey}`,
-    originSeed32: fnv1a32(`boot|${initialDay}|${originKey}`),
+    seed: `slot${bootSlot}|${initialDay}|${originKey}`,
+    originSeed32: fnv1a32(`slot${bootSlot}|${initialDay}|${originKey}`),
     locked: {
       hardwareConcurrency: null,
       deviceMemory: null,
@@ -284,11 +329,10 @@
   };
 
   function recomputeSeed32() {
-    state.originSeed32 = fnv1a32(`${state.seed}|${originKey}`);
+    state.originSeed32 = fnv1a32(`${state.seed}|slot${state.deviceSlot}|${originKey}`);
   }
   recomputeSeed32();
 
-  // Detect real OS cohort once before any spoofing so WebGL GPU & Client Hints match real OS
   const realPlatformCohort = (() => {
     try {
       const ua = (rootWin.navigator && rootWin.navigator.userAgent) || '';
@@ -378,36 +422,36 @@
     ],
   };
 
+  function getActiveSlotInfo() {
+    return HARDWARE_SLOTS[state.deviceSlot % HARDWARE_SLOTS.length] || HARDWARE_SLOTS[0];
+  }
+
   function getGpuProfile() {
     if (state.locked.gpuProfile) return state.locked.gpuProfile;
     const pool = GPU_COHORTS[realPlatformCohort] || GPU_COHORTS.linux;
-    const rng = createPRNG(`${state.seed}|${originKey}|webgl_gpu`);
-    const picked = pool[rng.nextUint32() % pool.length];
+    const slotInfo = getActiveSlotInfo();
+    const picked = pool[slotInfo.gpuIndex % pool.length];
     state.locked.gpuProfile = picked;
     return picked;
   }
 
   function getSpoofedHardwareConcurrency() {
     if (state.locked.hardwareConcurrency !== null) return state.locked.hardwareConcurrency;
-    const buckets = [4, 8];
-    const rng = createPRNG(`${state.seed}|${originKey}|hw_cores`);
-    const val = buckets[rng.nextUint32() % buckets.length];
+    const val = getActiveSlotInfo().cores;
     state.locked.hardwareConcurrency = val;
     return val;
   }
 
   function getSpoofedDeviceMemory() {
     if (state.locked.deviceMemory !== null) return state.locked.deviceMemory;
-    const buckets = [4, 8];
-    const rng = createPRNG(`${state.seed}|${originKey}|hw_mem`);
-    const val = buckets[rng.nextUint32() % buckets.length];
+    const val = getActiveSlotInfo().memory;
     state.locked.deviceMemory = val;
     return val;
   }
 
   function getRectMicroOffset() {
     if (state.locked.rectOffset) return state.locked.rectOffset;
-    const rng = createPRNG(`${state.seed}|${originKey}|rects`);
+    const rng = createPRNG(`${state.seed}|slot${state.deviceSlot}|${originKey}|rects`);
     const scale = state.profile === 'strict' ? 0.0007 : 0.00025;
     const dx = (rng.nextFloat() * 2 - 1) * scale;
     const dy = (rng.nextFloat() * 2 - 1) * scale;
@@ -445,7 +489,7 @@
         return s;
       }
     } catch {}
-    return `${fnv1a32(String(Date.now()))}_${fnv1a32(String(Math.random()))}`;
+    return `${fnv1a32(String(NativeDate.now()))}_${fnv1a32(String(Math.random()))}`;
   })();
 
   function emitChannel(channelName, payload) {
@@ -462,7 +506,7 @@
 
   function reportVector(vector) {
     if (!state.enabled) return;
-    const now = Date.now();
+    const now = NativeDate.now();
     state.telemetryCounts[vector] = (state.telemetryCounts[vector] || 0) + 1;
     const last = state.telemetryLastSent[vector] || 0;
     if (now - last < 400) return;
@@ -491,6 +535,16 @@
         if (!msg || msg.nonce !== channelNonce) return;
         if (typeof msg.enabled === 'boolean') state.enabled = msg.enabled;
         if (typeof msg.profile === 'string') state.profile = msg.profile;
+        if (typeof msg.deviceSlot === 'number' && Number.isInteger(msg.deviceSlot)) {
+          state.deviceSlot = msg.deviceSlot & 7;
+        }
+        if (msg.region && typeof msg.region === 'object') {
+          state.region = {
+            timeZone: typeof msg.region.timeZone === 'string' ? msg.region.timeZone : null,
+            locale: typeof msg.region.locale === 'string' ? msg.region.locale : null,
+            languages: Array.isArray(msg.region.languages) ? msg.region.languages : null,
+          };
+        }
         if (msg.modules && typeof msg.modules === 'object') {
           state.modules = { ...state.modules, ...msg.modules };
         }
@@ -513,7 +567,7 @@
   emitChannel(CH_READY, { nonce: channelNonce });
 
   // =========================================================================
-  // 5. V8 STEALTH MASKING ENGINE (Stack-Sanitized + Zero-Proxy)
+  // 5. V8 STEALTH MASKING ENGINE (Stack & prepareStackTrace Sanitized, Zero-Proxy)
   // =========================================================================
   function maskFunction(origFn, impl, realmWin) {
     const fnName = origFn.name || '';
@@ -522,7 +576,7 @@
         try {
           return reflectApply(impl, this, args);
         } catch (err) {
-          throw sanitizeErrorStack(err);
+          throw sanitizeErrorStack(err, realmWin);
         }
       },
     }[fnName];
@@ -549,17 +603,17 @@
     return wrapped;
   }
 
-  function maskConstructor(OrigCtor, factoryImpl, realmWin) {
+  function maskConstructor(OrigCtor, factoryImpl, realmWin, allowDirectCall) {
     const ctorName = OrigCtor.name || '';
     const wrapped = {
       [ctorName]: function (...args) {
         try {
-          if (!new.target) {
+          if (!new.target && !allowDirectCall) {
             return reflectApply(OrigCtor, this, args);
           }
           return factoryImpl(OrigCtor, args, new.target === wrapped ? OrigCtor : new.target);
         } catch (err) {
-          throw sanitizeErrorStack(err);
+          throw sanitizeErrorStack(err, realmWin);
         }
       },
     }[ctorName];
@@ -671,14 +725,16 @@
   }
 
   // =========================================================================
-  // 6. CANVAS 2D, OFFSCREENCANVAS & TEXTMETRICS SHIELD (Local Pixel-Exact ±1 LSB)
+  // 6. CANVAS 2D, OFFSCREENCANVAS & TEXTMETRICS SHIELD
+  //    True Anti-Aliased Edge Filter + Even-Coord Crop-Invariant ±1 LSB
   // =========================================================================
 
   /**
-   * Local, coordinate-anchored edge perturbation:
-   * - Leaves tiny canary canvases (<= 16px) and solid uniform fills completely untouched
-   * - Each edge pixel's selection & ±1 delta depends ONLY on (originSeed32, absX, absY, R, G, B),
-   *   guaranteeing pixel-exact parity between toDataURL(), toBlob(), and cropped getImageData(sx, sy, sw, sh)!
+   * True anti-aliased edge perturbation:
+   * - Skips tiny canary canvases (<= 16px) and solid uniform fills
+   * - Skips hard-edged 2-color solid rectangular grids/checkerboards (CreepJS known-pixel canaries!)
+   * - Perturbs ONLY genuine anti-aliased / smooth-ramp pixels (0 < alpha < 255 OR smooth RGB transition)
+   * - 100% crop-invariant via even absolute coordinates (px, py)
    */
   function perturbImageData(imageData, offsetX = 0, offsetY = 0) {
     if (!imageData || !imageData.data) return false;
@@ -687,13 +743,13 @@
     if (width < 5 || height < 5 || totalPixels <= 16) return false;
 
     const seed32 = state.originSeed32;
-    let edgeCount = 0;
+    let aaEdgeCount = 0;
     let modified = false;
     let bestFallbackIdx = -1;
     let bestFallbackHash = 0xffffffff;
     const selected = [];
+    const rowStride = width << 2;
 
-    // Align to even absolute coordinates (px, py) for 4x speed AND 100% crop-box invariance
     const startY = ((1 + offsetY) & 1) === 0 ? 1 : 2;
     const startX = ((1 + offsetX) & 1) === 0 ? 1 : 2;
 
@@ -710,21 +766,35 @@
         const b = data[idx + 2];
 
         const leftIdx = idx - 4;
-        const topIdx = idx - (width << 2);
-        const diffLeft =
-          r !== data[leftIdx] ||
-          g !== data[leftIdx + 1] ||
-          b !== data[leftIdx + 2] ||
-          a !== data[leftIdx + 3];
-        const diffTop =
-          r !== data[topIdx] ||
-          g !== data[topIdx + 1] ||
-          b !== data[topIdx + 2] ||
-          a !== data[topIdx + 3];
+        const rightIdx = idx + 4;
+        const topIdx = idx - rowStride;
+        const botIdx = idx + rowStride;
 
-        if (!diffLeft && !diffTop) continue;
+        // Criterion A: Semi-transparent anti-aliased glyph/curve edge pixel
+        let isAntiAliased = a > 0 && a < 255;
 
-        edgeCount++;
+        // Criterion B: Smooth RGB transition ramp (differs from BOTH opposite neighbors with gradual step,
+        // excluding sharp 2-color solid block borders & hard checkerboards!)
+        if (!isAntiAliased) {
+          const dLeft =
+            mathAbs(r - data[leftIdx]) + mathAbs(g - data[leftIdx + 1]) + mathAbs(b - data[leftIdx + 2]);
+          const dRight =
+            mathAbs(r - data[rightIdx]) + mathAbs(g - data[rightIdx + 1]) + mathAbs(b - data[rightIdx + 2]);
+          const dTop =
+            mathAbs(r - data[topIdx]) + mathAbs(g - data[topIdx + 1]) + mathAbs(b - data[topIdx + 2]);
+          const dBot =
+            mathAbs(r - data[botIdx]) + mathAbs(g - data[botIdx + 1]) + mathAbs(b - data[botIdx + 2]);
+
+          const smoothHoriz = dLeft > 0 && dLeft <= 210 && dRight > 0 && dRight <= 210;
+          const smoothVert = dTop > 0 && dTop <= 210 && dBot > 0 && dBot <= 210;
+          if (smoothHoriz || smoothVert) {
+            isAntiAliased = true;
+          }
+        }
+
+        if (!isAntiAliased) continue;
+
+        aaEdgeCount++;
         const px = x + offsetX;
         const h = hashInts(seed32, (px << 16) ^ py, (r << 16) | (g << 8) | b, 0x43414e56);
 
@@ -738,8 +808,7 @@
       }
     }
 
-    // Fewer than 4 edge pixels => solid rectangle or trivial probe => leave untouched!
-    if (edgeCount < 4) return false;
+    if (aaEdgeCount < 4) return false;
 
     if (selected.length === 0 && bestFallbackIdx >= 0) {
       selected.push(bestFallbackIdx, bestFallbackHash);
@@ -748,7 +817,7 @@
     for (let i = 0; i < selected.length; i += 2) {
       const idx = selected[i];
       const h = selected[i + 1];
-      const channel = (h >>> 6) % 3; // 0=R, 1=G, 2=B (never touch alpha)
+      const channel = (h >>> 6) % 3;
       const delta = (h & 0x100) ? 1 : -1;
       const cur = data[idx + channel];
       data[idx + channel] = cur === 0 ? 1 : cur === 255 ? 254 : cur + delta;
@@ -848,7 +917,6 @@
         return result;
       }, win);
 
-      // Native-instance TextMetrics micro-perturbation (defends canvas font-width fingerprinting)
       if (TextMetricsCtor && TextMetricsCtor.prototype) {
         const origWidthGet = getOwnPropertyDescriptor(TextMetricsCtor.prototype, 'width')?.get;
         const origRightGet = getOwnPropertyDescriptor(TextMetricsCtor.prototype, 'actualBoundingBoxRight')?.get;
@@ -941,7 +1009,7 @@
   }
 
   // =========================================================================
-  // 7. WEBGL & WEBGL2 SHIELD (OS-Coherent GPU + Consistent Parameter Bounds)
+  // 7. WEBGL & WEBGL2 SHIELD (Strict Extension Auth Gate + Coherent Bounds)
   // =========================================================================
   function installWebGLShield(win) {
     const UNMASKED_VENDOR_WEBGL = 0x9245;
@@ -960,11 +1028,13 @@
         if (!state.enabled || !state.modules.webgl) return nativeVal;
         const pname = args[0];
 
-        if (pname === UNMASKED_VENDOR_WEBGL) {
+        // Only replace UNMASKED vendor/renderer when native Chrome authorized returning a string
+        // (if WEBGL_debug_renderer_info was NOT requested on this context, nativeVal is null -> return null!).
+        if (pname === UNMASKED_VENDOR_WEBGL && typeof nativeVal === 'string') {
           reportVector('webgl');
           return getGpuProfile().vendor;
         }
-        if (pname === UNMASKED_RENDERER_WEBGL) {
+        if (pname === UNMASKED_RENDERER_WEBGL && typeof nativeVal === 'string') {
           reportVector('webgl');
           return getGpuProfile().renderer;
         }
@@ -1009,7 +1079,7 @@
   }
 
   // =========================================================================
-  // 8. AUDIOCONTEXT & ANALYSER SHIELD (Inaudible < -140 dB Deterministic)
+  // 8. AUDIOCONTEXT SHIELD (Inaudible < -140 dB + copyToChannel Canary Safe)
   // =========================================================================
   function perturbAudioFloatArray(arr, salt) {
     if (!arr || !arr.length) return false;
@@ -1043,10 +1113,17 @@
     if (AudioBuf && AudioBuf.prototype) {
       const nativeGetChannelData = getOwnPropertyDescriptor(AudioBuf.prototype, 'getChannelData')?.value;
 
+      // Track buffers written manually by JS via copyToChannel so write/readback audio canaries pass untouched
+      patchMethod(AudioBuf.prototype, 'copyToChannel', (orig) => function (...args) {
+        try { reflectApply(wsAdd, userWrittenAudioBuffers, [this]); } catch {}
+        return reflectApply(orig, this, args);
+      }, win);
+
       patchMethod(AudioBuf.prototype, 'getChannelData', (orig) => function (...args) {
         const data = reflectApply(orig, this, args);
         if (!state.enabled || !state.modules.audio) return data;
         try {
+          if (reflectApply(wsHas, userWrittenAudioBuffers, [this])) return data;
           if (!reflectApply(wsHas, noisedAudioBuffers, [data])) {
             reflectApply(wsAdd, noisedAudioBuffers, [data]);
             if (perturbAudioFloatArray(data, (args[0] | 0) + 17)) {
@@ -1060,11 +1137,13 @@
       patchMethod(AudioBuf.prototype, 'copyFromChannel', (orig) => function (...args) {
         if (state.enabled && state.modules.audio && nativeGetChannelData && args.length >= 2) {
           try {
-            const ch = reflectApply(nativeGetChannelData, this, [args[1]]);
-            if (ch && !reflectApply(wsHas, noisedAudioBuffers, [ch])) {
-              reflectApply(wsAdd, noisedAudioBuffers, [ch]);
-              if (perturbAudioFloatArray(ch, (args[1] | 0) + 17)) {
-                reportVector('audio');
+            if (!reflectApply(wsHas, userWrittenAudioBuffers, [this])) {
+              const ch = reflectApply(nativeGetChannelData, this, [args[1]]);
+              if (ch && !reflectApply(wsHas, noisedAudioBuffers, [ch])) {
+                reflectApply(wsAdd, noisedAudioBuffers, [ch]);
+                if (perturbAudioFloatArray(ch, (args[1] | 0) + 17)) {
+                  reportVector('audio');
+                }
               }
             }
           } catch {}
@@ -1114,7 +1193,7 @@
   }
 
   // =========================================================================
-  // 9. CLIENTRECTS SHIELD (100% Native DOMRect & DOMRectList Instances!)
+  // 9. CLIENTRECTS SHIELD (100% Native Blink DOMRect & DOMRectList Slots)
   // =========================================================================
   function installRectsShield(win) {
     const RectReadOnlyProto = win.DOMRectReadOnly && win.DOMRectReadOnly.prototype;
@@ -1157,7 +1236,6 @@
       }, win);
     }
 
-    // In Chromium Blink, DOMRect.prototype defines its own mutable x/y/width/height accessors shadowing DOMRectReadOnly.prototype
     if (RectProto && RectProto !== RectReadOnlyProto) {
       patchRectProtoGetters(RectProto, ['x', 'y', 'width', 'height']);
     }
@@ -1269,7 +1347,109 @@
   }
 
   // =========================================================================
-  // 10. NAVIGATOR, HARDWARE, UADATA, BATTERY, MEDIADEVICES, SCREEN & TIMING
+  // 10. OPTIONAL DST-ACCURATE TIMEZONE & LOCALE ENGINE (Active Only When Set)
+  // =========================================================================
+
+  /**
+   * Computes exact DST-accurate JS getTimezoneOffset() (minutes, positive west of UTC)
+   * for any Date timestamp in the target IANA timeZone using native Intl.DateTimeFormat.
+   */
+  function computeDstTimezoneOffsetMinutes(dateObj, timeZone) {
+    if (!NativeIntlDTF || !timeZone) return null;
+    try {
+      let fmt = reflectApply(mapGet, tzOffsetFormatterCache, [timeZone]);
+      if (!fmt) {
+        fmt = new NativeIntlDTF('en-US', {
+          timeZone,
+          timeZoneName: 'longOffset',
+        });
+        reflectApply(mapSet, tzOffsetFormatterCache, [timeZone, fmt]);
+      }
+      const parts = fmt.formatToParts(dateObj);
+      let tzName = '';
+      for (let i = 0; i < parts.length; i++) {
+        if (parts[i].type === 'timeZoneName') {
+          tzName = parts[i].value;
+          break;
+        }
+      }
+      // tzName is e.g. "GMT", "GMT-05:00", "GMT+09:00", "GMT+05:30"
+      if (tzName === 'GMT' || tzName === 'UTC') return 0;
+      const m = tzName.match(/GMT([+-])(\d{1,2}):(\d{2})/);
+      if (!m) return null;
+      const sign = m[1] === '+' ? -1 : 1; // JS getTimezoneOffset() is inverted (+300 for UTC-5)
+      return sign * (parseInt(m[2], 10) * 60 + parseInt(m[3], 10));
+    } catch {
+      return null;
+    }
+  }
+
+  function installTimezoneAndLocaleShield(win) {
+    const NavProto = win.Navigator && win.Navigator.prototype;
+    if (NavProto) {
+      patchGetter(NavProto, 'language', (origGet) => function () {
+        const realVal = reflectApply(origGet, this, []);
+        if (!state.enabled || !state.region.locale) return realVal;
+        reportVector('timezone');
+        return state.region.locale;
+      }, win);
+
+      patchGetter(NavProto, 'languages', (origGet) => function () {
+        const realVal = reflectApply(origGet, this, []);
+        if (!state.enabled || !state.region.languages) return realVal;
+        return objFreeze([...state.region.languages]);
+      }, win);
+    }
+
+    if (win.Date && win.Date.prototype) {
+      patchMethod(win.Date.prototype, 'getTimezoneOffset', (orig) => function (...args) {
+        const realVal = reflectApply(orig, this, args);
+        if (!state.enabled || !state.region.timeZone || Number.isNaN(realVal)) return realVal;
+        const off = computeDstTimezoneOffsetMinutes(this, state.region.timeZone);
+        if (off !== null) {
+          reportVector('timezone');
+          return off;
+        }
+        return realVal;
+      }, win);
+    }
+
+    if (win.Intl && win.Intl.DateTimeFormat) {
+      const OrigDTF = win.Intl.DateTimeFormat;
+      const dtfDesc = getOwnPropertyDescriptor(win.Intl, 'DateTimeFormat');
+      if (dtfDesc && typeof OrigDTF === 'function' && !reflectApply(wmHas, nativeStringMap, [OrigDTF])) {
+        const WrappedDTF = maskConstructor(
+          OrigDTF,
+          (Ctor, args, newTarget) => {
+            if (state.enabled && (state.region.timeZone || state.region.locale)) {
+              const nextArgs = [...args];
+              if (nextArgs[0] === undefined && state.region.locale) {
+                nextArgs[0] = state.region.locale;
+              }
+              const opts = nextArgs[1];
+              if (state.region.timeZone && (!opts || opts.timeZone === undefined)) {
+                nextArgs[1] = { ...(opts && typeof opts === 'object' ? opts : {}), timeZone: state.region.timeZone };
+              }
+              return newTarget
+                ? reflectConstruct(Ctor, nextArgs, newTarget)
+                : reflectApply(Ctor, undefined, nextArgs);
+            }
+            return newTarget
+              ? reflectConstruct(Ctor, args, newTarget)
+              : reflectApply(Ctor, undefined, args);
+          },
+          win,
+          true
+        );
+        try {
+          defineProperty(win.Intl, 'DateTimeFormat', { ...dtfDesc, value: WrappedDTF });
+        } catch {}
+      }
+    }
+  }
+
+  // =========================================================================
+  // 11. NAVIGATOR, HARDWARE, UADATA, BATTERY, MEDIADEVICES, SCREEN, NET & TIMING
   // =========================================================================
   function installSystemShields(win) {
     const NavProto = win.Navigator && win.Navigator.prototype;
@@ -1291,7 +1471,6 @@
       }
     }
 
-    // NavigatorUAData.getHighEntropyValues: normalize high-entropy build numbers in strict mode
     const UADataProto = win.NavigatorUAData && win.NavigatorUAData.prototype;
     if (UADataProto) {
       patchMethod(UADataProto, 'getHighEntropyValues', (orig) => function (...args) {
@@ -1313,7 +1492,7 @@
       }, win);
     }
 
-    // BatteryManager: patch genuine prototype getters eagerly & lazily
+    // BatteryManager native prototype getters
     function patchBatteryProto(batProto) {
       if (!batProto || reflectApply(wsHas, patchedBatteryProtos, [batProto])) return;
       reflectApply(wsAdd, patchedBatteryProtos, [batProto]);
@@ -1354,7 +1533,7 @@
       }, win);
     }
 
-    // MediaDevices.enumerateDevices: preserve 100% genuine MediaDeviceInfo instances via WeakMap prototype getters
+    // MediaDeviceInfo native prototype getters
     function patchMediaDeviceProto(devProto) {
       if (!devProto || reflectApply(wsHas, patchedMediaDeviceProtos, [devProto])) return;
       reflectApply(wsAdd, patchedMediaDeviceProtos, [devProto]);
@@ -1399,7 +1578,6 @@
           for (let idx = 0; idx < devices.length; idx++) {
             const dev = devices[idx];
             if (!dev) continue;
-            // Ensure prototype chain up to MediaDeviceInfo.prototype is patched
             let proto = getPrototypeOf(dev);
             while (proto && proto !== Obj.prototype) {
               if (getOwnPropertyDescriptor(proto, 'deviceId')?.get) {
@@ -1426,7 +1604,22 @@
       }, win);
     }
 
-    // Screen depth & optional strict taskbar normalization
+    // NetworkInformation normalization in strict mode (preserves offline state when rtt===0 && downlink===0)
+    const NetInfoProto = win.NetworkInformation && win.NetworkInformation.prototype;
+    if (NetInfoProto) {
+      patchGetter(NetInfoProto, 'rtt', (origGet) => function () {
+        const realVal = reflectApply(origGet, this, []);
+        if (!state.enabled || state.profile !== 'strict' || realVal === 0) return realVal;
+        return 50;
+      }, win);
+      patchGetter(NetInfoProto, 'downlink', (origGet) => function () {
+        const realVal = reflectApply(origGet, this, []);
+        if (!state.enabled || state.profile !== 'strict' || realVal === 0) return realVal;
+        return 10;
+      }, win);
+    }
+
+    // Screen depth & strict taskbar normalization
     const ScreenProto = win.Screen && win.Screen.prototype;
     if (ScreenProto) {
       patchGetter(ScreenProto, 'colorDepth', (origGet) => function () {
@@ -1481,7 +1674,7 @@
   }
 
   // =========================================================================
-  // 11. WEBRTC JS-LEVEL SDP FILTER (Optional Strict Mode Layer)
+  // 12. WEBRTC JS-LEVEL SDP FILTER (Optional Strict Mode Layer)
   // =========================================================================
   const PRIVATE_IP_RE = /(?:^|\s)(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})(?:\s|$)/;
 
@@ -1522,7 +1715,7 @@
   }
 
   // =========================================================================
-  // 12. IFRAME SYNCHRONOUS PROPAGATION & FULL WORKER COHERENCE
+  // 13. IFRAME SYNCHRONOUS PROPAGATION & FULL WORKER COHERENCE
   // =========================================================================
   function installIframeShield(win) {
     function patchFrameProto(proto) {
@@ -1561,13 +1754,6 @@
     if (win.HTMLFrameElement) patchFrameProto(win.HTMLFrameElement.prototype);
   }
 
-  /**
-   * Self-contained stealth worker bootstrap synchronizing:
-   * - Function.prototype.toString + stack sanitization
-   * - WorkerNavigator.hardwareConcurrency & deviceMemory
-   * - WebGLRenderingContext / WebGL2RenderingContext UNMASKED vendor/renderer & bounds
-   * - OffscreenCanvasRenderingContext2D.getImageData & OffscreenCanvas.convertToBlob edge perturbation
-   */
   function buildWorkerPrelude() {
     const cfg = jsonStringify({
       hw: Boolean(state.modules.hardware),
@@ -1577,35 +1763,41 @@
       mem: getSpoofedDeviceMemory(),
       gpu: getGpuProfile(),
       seed32: state.originSeed32,
+      locale: state.region.locale,
+      languages: state.region.languages,
+      timeZone: state.region.timeZone,
     });
 
     return `(function(C){'use strict';try{
-var _ts=Function.prototype.toString,_wm=new WeakMap(),_dp=Object.defineProperty,_gd=Object.getOwnPropertyDescriptor,_ra=Reflect.apply,_im=Math.imul,_fl=Math.floor,_mn=Math.min;
+var _ts=Function.prototype.toString,_wm=new WeakMap(),_dp=Object.defineProperty,_gd=Object.getOwnPropertyDescriptor,_ra=Reflect.apply,_im=Math.imul,_ab=Math.abs,_mn=Math.min,_fr=Object.freeze;
 function _mk(o,fn){var n=o.name||'';var w=({[n](...a){return _ra(fn,this,a);}})[n];var ld=_gd(o,'length');if(ld)_dp(w,'length',ld);var nd=_gd(o,'name');if(nd)_dp(w,'name',nd);_wm.set(w,_ra(_ts,o,[]));return w;}
 var _wts=_mk(_ts,function toString(){return _wm.has(this)?_wm.get(this):_ra(_ts,this,[]);});
 _dp(Function.prototype,'toString',{value:_wts,writable:true,enumerable:false,configurable:true});
 function _pm(t,p,f){if(!t)return;var d=_gd(t,p);if(!d||typeof d.value!=='function')return;_dp(t,p,{...d,value:_mk(d.value,f(d.value))});}
 function _pg(t,p,f){if(!t)return;var d=_gd(t,p);if(!d||typeof d.get!=='function')return;_dp(t,p,{...d,get:_mk(d.get,f(d.get))});}
-if(C.hw&&self.WorkerNavigator&&self.WorkerNavigator.prototype){
+if(self.WorkerNavigator&&self.WorkerNavigator.prototype){
   var np=self.WorkerNavigator.prototype;
-  _pg(np,'hardwareConcurrency',function(o){return function(){_ra(o,this,[]);return C.cores;};});
-  _pg(np,'deviceMemory',function(o){return function(){_ra(o,this,[]);return C.mem;};});
+  if(C.hw){
+    _pg(np,'hardwareConcurrency',function(o){return function(){_ra(o,this,[]);return C.cores;};});
+    _pg(np,'deviceMemory',function(o){return function(){_ra(o,this,[]);return C.mem;};});
+  }
+  if(C.locale){_pg(np,'language',function(o){return function(){_ra(o,this,[]);return C.locale;};});}
+  if(C.languages){_pg(np,'languages',function(o){return function(){_ra(o,this,[]);return _fr(C.languages.slice());};});}
 }
 if(C.gl){
-  var _pgl=function(pr){if(!pr)return;_pm(pr,'getParameter',function(o){return function(...a){var v=_ra(o,this,a),k=a[0];if(k===0x9245)return C.gpu.vendor;if(k===0x9246)return C.gpu.renderer;if((k===0x0d33||k===0x851c)&&typeof v==='number')return _mn(v,C.gpu.maxTextureSize);if(k===0x84e8&&typeof v==='number')return _mn(v,C.gpu.maxRenderbufferSize);if(k===0x8869&&typeof v==='number')return _mn(v,C.gpu.maxVertexAttribs);return v;};});};
+  var _pgl=function(pr){if(!pr)return;_pm(pr,'getParameter',function(o){return function(...a){var v=_ra(o,this,a),k=a[0];if(k===0x9245&&typeof v==='string')return C.gpu.vendor;if(k===0x9246&&typeof v==='string')return C.gpu.renderer;if((k===0x0d33||k===0x851c)&&typeof v==='number')return _mn(v,C.gpu.maxTextureSize);if(k===0x84e8&&typeof v==='number')return _mn(v,C.gpu.maxRenderbufferSize);if(k===0x8869&&typeof v==='number')return _mn(v,C.gpu.maxVertexAttribs);return v;};});};
   _pgl(self.WebGLRenderingContext&&self.WebGLRenderingContext.prototype);
   _pgl(self.WebGL2RenderingContext&&self.WebGL2RenderingContext.prototype);
 }
 if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingContext2D.prototype){
   var _hi=function(s,a,b,c){var h=(s^_im(a|0,0x85ebca6b))>>>0;h=_im(h^(h>>>13),0xc2b2ae35)>>>0;h=(h^_im(b|0,0x27d4eb2d))>>>0;h=_im(h^(h>>>15),0x165667b1)>>>0;h=(h^_im(c|0,0x9e3779b1))>>>0;return(h^(h>>>16))>>>0;};
-  var _pt=function(im,ox,oy){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<5||h<5||w*h<=16)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,ec=0,sel=[],bi=-1,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2,a=d[i+3];if(a===0)continue;var r=d[i],g=d[i+1],b=d[i+2],li=i-4,ti=i-(w<<2);if((r===d[li]&&g===d[li+1]&&b===d[li+2]&&a===d[li+3])&&(r===d[ti]&&g===d[ti+1]&&b===d[ti+2]&&a===d[ti+3]))continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),(r<<16)|(g<<8)|b,0x43414e56);if((hh&0x3f)===0)sel.push(i,hh);if(hh<bh){bh=hh;bi=i;}}}if(ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh);for(var j=0;j<sel.length;j+=2){var idx=sel[j],hv=sel[j+1],ch=(hv>>>6)%3,dl=(hv&0x100)?1:-1,cv=d[idx+ch];d[idx+ch]=cv===0?1:cv===255?254:cv+dl;}return true;};
+  var _pt=function(im,ox,oy){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<5||h<5||w*h<=16)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,rs=w<<2,ec=0,sel=[],bi=-1,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2,a=d[i+3];if(a===0)continue;var r=d[i],g=d[i+1],b=d[i+2],aa=a>0&&a<255;if(!aa){var dl=_ab(r-d[i-4])+_ab(g-d[i-3])+_ab(b-d[i-2]),dr=_ab(r-d[i+4])+_ab(g-d[i+5])+_ab(b-d[i+6]),dt=_ab(r-d[i-rs])+_ab(g-d[i-rs+1])+_ab(b-d[i-rs+2]),db=_ab(r-d[i+rs])+_ab(g-d[i+rs+1])+_ab(b-d[i+rs+2]);if((dl>0&&dl<=210&&dr>0&&dr<=210)||(dt>0&&dt<=210&&db>0&&db<=210))aa=true;}if(!aa)continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),(r<<16)|(g<<8)|b,0x43414e56);if((hh&0x3f)===0)sel.push(i,hh);if(hh<bh){bh=hh;bi=i;}}}if(ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh);for(var j=0;j<sel.length;j+=2){var idx=sel[j],hv=sel[j+1],ch=(hv>>>6)%3,dl=(hv&0x100)?1:-1,cv=d[idx+ch];d[idx+ch]=cv===0?1:cv===255?254:cv+dl;}return true;};
   _pm(self.OffscreenCanvasRenderingContext2D.prototype,'getImageData',function(o){return function(...a){var r=_ra(o,this,a);try{_pt(r,Number(a[0])||0,Number(a[1])||0);}catch(_e){}return r;};});
 }
 }catch(_e){}})(${cfg});\n`;
   }
 
   function decodeDataWorkerUrl(urlStr) {
-    // Handles data:text/javascript,... and data:application/javascript;base64,...
     const commaIdx = urlStr.indexOf(',');
     if (commaIdx < 0) return null;
     const meta = urlStr.slice(5, commaIdx).toLowerCase();
@@ -1653,7 +1845,7 @@ if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingCo
     const WrappedWorker = maskConstructor(
       OrigWorker,
       (Ctor, args, newTarget) => {
-        if (state.enabled && state.modules.workers && (state.modules.hardware || state.modules.webgl || state.modules.canvas)) {
+        if (state.enabled && state.modules.workers && (state.modules.hardware || state.modules.webgl || state.modules.canvas || state.region.locale)) {
           try {
             const scriptURL = args[0];
             const options = args[1];
@@ -1701,7 +1893,7 @@ if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingCo
   }
 
   // =========================================================================
-  // 13. ORCHESTRATE REALM PATCHING & MULTI-LEVEL IFRAME ADOPTION
+  // 14. ORCHESTRATE REALM PATCHING & MULTI-LEVEL IFRAME ADOPTION
   // =========================================================================
   function patchRealm(win) {
     if (!win || reflectApply(wsHas, patchedRealms, [win])) return;
@@ -1712,6 +1904,7 @@ if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingCo
     try { installWebGLShield(win); } catch {}
     try { installAudioShield(win); } catch {}
     try { installRectsShield(win); } catch {}
+    try { installTimezoneAndLocaleShield(win); } catch {}
     try { installSystemShields(win); } catch {}
     try { installWebRTCShield(win); } catch {}
     try { installIframeShield(win); } catch {}
@@ -1720,7 +1913,6 @@ if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingCo
 
   patchRealm(rootWin);
 
-  // Listen for any same-origin descendant iframe requesting adoption into this closure
   try {
     const adoptEventName = `ev_${fnv1a32(`ad|${originKey}`).toString(36)}_a`;
     reflectApply(nativeAddEventListener, rootWin, [

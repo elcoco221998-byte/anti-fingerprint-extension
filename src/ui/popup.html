@@ -14,7 +14,7 @@
           <img class="brand-icon" src="../../icons/icon48.png" alt="AegisFP" />
           <div>
             <h1 class="brand-title">AegisFP</h1>
-            <div class="brand-sub">Anti-Fingerprint Shield</div>
+            <div class="brand-sub">Phantom Device · v2.2</div>
           </div>
         </div>
         <div class="header-controls">
@@ -50,6 +50,44 @@
         </div>
       </section>
 
+      <section class="card" aria-label="Dispositivo virtual activo">
+        <div class="section-label">
+          <span>Dispositivo virtual activo</span>
+          <span class="mono" id="seedShort">---- ---- ----</span>
+        </div>
+        <div class="identity-row">
+          <div class="seed-display">
+            <span class="device-title" id="deviceLabel">Workstation A</span>
+            <span class="device-specs" id="deviceSpecs">8 cores · 8 GB RAM</span>
+          </div>
+          <button type="button" class="btn btn-primary" id="newDeviceMenuBtn" title="Limpiar rastreadores y generar un dispositivo nuevo">
+            <svg class="spin-icon" id="rotateIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+            Nuevo equipo
+          </button>
+        </div>
+
+        <div class="clean-drawer hidden" id="newDeviceDrawer">
+          <div class="clean-drawer-title">Limpiar rastreadores y generar perfil nuevo:</div>
+          <div class="clean-actions">
+            <button type="button" class="clean-option" id="cleanSiteBtn">
+              <strong>Este sitio + nuevo equipo</strong>
+              <span>Borra cookies, storage y caché solo del sitio actual y recarga</span>
+            </button>
+            <button type="button" class="clean-option" id="cleanAllBtn">
+              <strong>Limpieza total + nuevo equipo</strong>
+              <span>Limpia cookies/storage/caché globales (conserva contraseñas e historial)</span>
+            </button>
+            <button type="button" class="clean-option" id="rotateOnlyBtn">
+              <strong>Solo cambiar huella y hardware</strong>
+              <span>Genera nuevo equipo y semilla sin cerrar sesiones iniciadas</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
       <section class="card" aria-label="Nivel de protección">
         <div class="section-label">
           <span>Perfil de protección</span>
@@ -63,22 +101,6 @@
         <p class="profile-summary" id="profileSummary">
           Protección integral e indetectable para navegación diaria sin romper sitios ni videollamadas.
         </p>
-      </section>
-
-      <section class="card" aria-label="Identidad de sesión">
-        <div class="identity-row">
-          <div class="seed-display">
-            <span class="seed-label">Semilla determinista de sesión</span>
-            <span class="seed-value mono" id="seedShort">---- ---- ----</span>
-          </div>
-          <button type="button" class="btn btn-secondary" id="rotateSeedBtn" title="Generar nueva identidad criptográfica">
-            <svg class="spin-icon" id="rotateIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-              <polyline points="21 3 21 9 15 9" />
-            </svg>
-            Rotar
-          </button>
-        </div>
       </section>
 
       <section class="card" aria-label="Actividad en esta pestaña">

@@ -29,6 +29,10 @@ test('Manifest V3, icons, DNR rulesets, and UI CSP hygiene', () => {
     assert.ok(fs.statSync(path.join(ROOT, iconPath)).size > 100);
   }
 
+  for (let i = 0; i < 8; i++) {
+    assert.ok(fs.existsSync(path.join(ROOT, `src/inject/slot-${i}.js`)), `Missing slot-${i}.js`);
+  }
+
   for (const rs of manifest.declarative_net_request.rule_resources) {
     const ruleFile = path.join(ROOT, rs.path);
     assert.ok(fs.existsSync(ruleFile), `Missing DNR ruleset: ${rs.path}`);

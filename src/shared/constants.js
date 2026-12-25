@@ -1,6 +1,6 @@
 /**
- * AegisFP — Shared Constants, Protection Profiles & Realistic Hardware Cohorts
- * Zero external dependencies. Used by Service Worker, Bridge, Popup, and Options.
+ * AegisFP v2.2 — Shared Constants, Device Hardware Slots, Regional Presets & Profiles
+ * Zero external dependencies. Used by Service Worker, Popup, and Options.
  */
 
 export const STORAGE_KEYS = {
@@ -28,47 +28,158 @@ export const SEED_ROTATION = {
   MANUAL: 'manual',
 };
 
+/**
+ * 8 coherent virtual hardware slots (0..7).
+ * Each slot pairs realistic CPU cores, RAM, and GPU tier for the user's real OS,
+ * and is delivered synchronously at t=0ms via src/inject/slot-<N>.js (zero race condition!).
+ */
+export const DEVICE_SLOTS = [
+  { slot: 0, tag: 'Workstation A', cores: 8, memory: 8, gpuIndex: 0, tier: 'Intel UHD / Apple M1' },
+  { slot: 1, tag: 'Ultrabook B', cores: 4, memory: 8, gpuIndex: 1, tier: 'Intel Iris Xe / Apple M2' },
+  { slot: 2, tag: 'Desktop Pro C', cores: 8, memory: 8, gpuIndex: 2, tier: 'NVIDIA GTX / AMD RX / Apple M3' },
+  { slot: 3, tag: 'Desktop Studio D', cores: 8, memory: 8, gpuIndex: 3, tier: 'NVIDIA RTX / Intel Iris Xe / Apple M2' },
+  { slot: 4, tag: 'Compact Laptop E', cores: 4, memory: 4, gpuIndex: 0, tier: 'Intel UHD / Apple M1' },
+  { slot: 5, tag: 'Creator Rig F', cores: 8, memory: 8, gpuIndex: 4, tier: 'AMD Radeon RX / Apple M3' },
+  { slot: 6, tag: 'Office PC G', cores: 4, memory: 8, gpuIndex: 1, tier: 'Intel Iris Xe / Apple M2' },
+  { slot: 7, tag: 'Performance PC H', cores: 8, memory: 8, gpuIndex: 2, tier: 'NVIDIA / AMD / Apple M3' },
+];
+
+/**
+ * Optional regional presets for VPN / Proxy alignment.
+ * 'auto' leaves timezone, language, and Accept-Language 100% native so real-IP users have zero mismatch.
+ */
+export const REGION_PRESETS = {
+  auto: {
+    id: 'auto',
+    label: 'Automático — Sistema real (recomendado sin VPN)',
+    timeZone: null,
+    locale: null,
+    languages: null,
+    acceptLanguage: null,
+  },
+  us_east: {
+    id: 'us_east',
+    label: 'Estados Unidos (Este · en-US · New York)',
+    timeZone: 'America/New_York',
+    locale: 'en-US',
+    languages: ['en-US', 'en'],
+    acceptLanguage: 'en-US,en;q=0.9',
+  },
+  us_west: {
+    id: 'us_west',
+    label: 'Estados Unidos (Oeste · en-US · Los Angeles)',
+    timeZone: 'America/Los_Angeles',
+    locale: 'en-US',
+    languages: ['en-US', 'en'],
+    acceptLanguage: 'en-US,en;q=0.9',
+  },
+  mx: {
+    id: 'mx',
+    label: 'México (es-MX · Ciudad de México)',
+    timeZone: 'America/Mexico_City',
+    locale: 'es-MX',
+    languages: ['es-MX', 'es', 'en-US', 'en'],
+    acceptLanguage: 'es-MX,es;q=0.9,en-US;q=0.8,en;q=0.7',
+  },
+  es: {
+    id: 'es',
+    label: 'España (es-ES · Madrid)',
+    timeZone: 'Europe/Madrid',
+    locale: 'es-ES',
+    languages: ['es-ES', 'es', 'en-US', 'en'],
+    acceptLanguage: 'es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7',
+  },
+  co: {
+    id: 'co',
+    label: 'Colombia (es-CO · Bogotá)',
+    timeZone: 'America/Bogota',
+    locale: 'es-CO',
+    languages: ['es-CO', 'es', 'en-US', 'en'],
+    acceptLanguage: 'es-CO,es;q=0.9,en-US;q=0.8,en;q=0.7',
+  },
+  ar: {
+    id: 'ar',
+    label: 'Argentina (es-AR · Buenos Aires)',
+    timeZone: 'America/Argentina/Buenos_Aires',
+    locale: 'es-AR',
+    languages: ['es-AR', 'es', 'en-US', 'en'],
+    acceptLanguage: 'es-AR,es;q=0.9,en-US;q=0.8,en;q=0.7',
+  },
+  uk: {
+    id: 'uk',
+    label: 'Reino Unido (en-GB · London)',
+    timeZone: 'Europe/London',
+    locale: 'en-GB',
+    languages: ['en-GB', 'en'],
+    acceptLanguage: 'en-GB,en;q=0.9',
+  },
+  de: {
+    id: 'de',
+    label: 'Alemania (de-DE · Berlin)',
+    timeZone: 'Europe/Berlin',
+    locale: 'de-DE',
+    languages: ['de-DE', 'de', 'en-US', 'en'],
+    acceptLanguage: 'de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7',
+  },
+  br: {
+    id: 'br',
+    label: 'Brasil (pt-BR · São Paulo)',
+    timeZone: 'America/Sao_Paulo',
+    locale: 'pt-BR',
+    languages: ['pt-BR', 'pt', 'en-US', 'en'],
+    acceptLanguage: 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+  },
+  jp: {
+    id: 'jp',
+    label: 'Japón (ja-JP · Tokyo)',
+    timeZone: 'Asia/Tokyo',
+    locale: 'ja-JP',
+    languages: ['ja-JP', 'ja', 'en-US', 'en'],
+    acceptLanguage: 'ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7',
+  },
+};
+
 export const MODULE_DEFINITIONS = [
   {
     id: 'canvas',
     name: 'Canvas 2D & OffscreenCanvas',
-    description: 'Perturbación determinista ±1 LSB solo en píxeles de borde anti-aliased; pasa pruebas de lectura de color sólido.',
+    description: 'Perturbación determinista ±1 LSB solo en bordes anti-aliased reales; pasa canarios de color sólido y recortes getImageData.',
     category: 'graphics',
   },
   {
     id: 'webgl',
     name: 'WebGL / WebGL2 & GPU',
-    description: 'Normaliza vendor/renderer a un perfil GPU coherente con tu SO y aplica ruido sutil en readPixels.',
+    description: 'Normaliza GPU a una cohorte real de tu SO respetando el estado de WEBGL_debug_renderer_info y límites hardware.',
     category: 'graphics',
   },
   {
     id: 'audio',
     name: 'AudioContext & Analyser',
-    description: 'Ruido inaudible (~1e-7, < -140 dB) y determinista por sesión en AudioBuffer y AnalyserNode.',
+    description: 'Ruido inaudible (~1e-7, < -140 dB) y determinista por sesión, respetando buffers escritos por JS (copyToChannel).',
     category: 'media',
   },
   {
     id: 'rects',
-    name: 'ClientRects & Métricas de Fuentes',
-    description: 'Micro-desplazamiento subpíxel coherente (±0.0002 px) manteniendo invariantes DOMRect sin alterar layouts.',
+    name: 'ClientRects & TextMetrics',
+    description: 'Micro-desplazamiento subpíxel coherente (±0.00025 px) sobre instancias nativas Blink sin alterar layouts.',
     category: 'layout',
   },
   {
     id: 'hardware',
-    name: 'Navigator & Hardware',
-    description: 'Agrupa hardwareConcurrency y deviceMemory en buckets comunes para reducir entropía sin contradicciones.',
+    name: 'Navigator, Hardware & Client Hints',
+    description: 'Sincroniza hardwareConcurrency, deviceMemory y Client Hints JS desde el perfil de dispositivo activo.',
     category: 'system',
   },
   {
     id: 'battery',
     name: 'Battery Status API',
-    description: 'Devuelve un estado de carga estándar (100% conectado) evitando rastreo por nivel de batería.',
+    description: 'Devuelve un estado estándar (100% conectado) sobre el prototipo nativo de BatteryManager.',
     category: 'system',
   },
   {
     id: 'mediaDevices',
     name: 'MediaDevices Enumeration',
-    description: 'Hashea deviceId/groupId de forma determinista por origen mientras no haya permisos concedidos.',
+    description: 'Hashea deviceId/groupId sobre instancias nativas MediaDeviceInfo cuando no hay permisos concedidos.',
     category: 'media',
   },
   {
@@ -91,14 +202,14 @@ export const MODULE_DEFINITIONS = [
   },
   {
     id: 'iframes',
-    name: 'Sincronización de Iframes',
-    description: 'Aplica el escudo sincrónicamente a iframes dinámicos (about:blank / srcdoc) evitando detección cross-realm.',
+    name: 'Adopción Recursiva de Iframes',
+    description: 'Adopta iframes same-origin anidados a cualquier profundidad compartiendo un único cierre y toString cross-realm.',
     category: 'stealth',
   },
   {
     id: 'workers',
-    name: 'Coherencia de Blob Workers',
-    description: 'Propaga hardwareConcurrency y deviceMemory coherentes a Workers creados vía Blob URL.',
+    name: 'Coherencia Total de Workers',
+    description: 'Propaga CPU, RAM, GPU WebGL, OffscreenCanvas e idioma a Workers (classic, module y data:).',
     category: 'stealth',
   },
 ];
@@ -176,6 +287,10 @@ export const DEFAULT_CONFIG = {
   version: 2,
   enabled: true,
   profile: PROFILE_IDS.BALANCED,
+  deviceSlot: 0,
+  deviceLabel: 'Dispositivo #1001',
+  deviceCreatedAt: 0,
+  regionPreset: 'auto',
   modules: { ...PROFILES.balanced.modules },
   webrtcPolicy: PROFILES.balanced.webrtcPolicy,
   stripClientHints: PROFILES.balanced.stripClientHints,
@@ -199,23 +314,17 @@ export const VECTOR_LABELS = {
   screen: 'Screen',
   timing: 'Timing',
   webrtc: 'WebRTC',
+  timezone: 'Zona Horaria',
   iframe: 'Iframe Sync',
   worker: 'Worker Sync',
 };
 
-/**
- * Normalize a user-supplied domain or URL to a clean lowercase hostname.
- * Returns null if invalid.
- */
 export function normalizeDomain(input) {
   if (typeof input !== 'string') return null;
   let cleaned = input.trim().toLowerCase();
   if (!cleaned) return null;
-
-  // Strip wildcard prefix like *.example.com
   cleaned = cleaned.replace(/^\*\./, '');
 
-  // If it looks like a URL, parse it
   if (cleaned.includes('://') || cleaned.includes('/')) {
     try {
       const url = new URL(cleaned.includes('://') ? cleaned : `https://${cleaned}`);
@@ -225,18 +334,12 @@ export function normalizeDomain(input) {
     }
   }
 
-  // Strip port if any
   cleaned = cleaned.replace(/:\d+$/, '');
-
-  // Validate hostname syntax (standard DNS or localhost or IPv4)
   const hostRe = /^(localhost|(\d{1,3}\.){3}\d{1,3}|([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/;
   if (!hostRe.test(cleaned)) return null;
   return cleaned;
 }
 
-/**
- * Build Chrome match patterns for a whitelisted domain (root + subdomains).
- */
 export function domainToExcludePatterns(domain) {
   const norm = normalizeDomain(domain);
   if (!norm) return [];
@@ -246,9 +349,6 @@ export function domainToExcludePatterns(domain) {
   return [`*://${norm}/*`, `*://*.${norm}/*`];
 }
 
-/**
- * Check whether a hostname matches a domain entry (exact or subdomain).
- */
 export function hostMatchesDomain(hostname, domain) {
   if (!hostname || !domain) return false;
   const h = hostname.toLowerCase();
@@ -256,9 +356,12 @@ export function hostMatchesDomain(hostname, domain) {
   return h === d || h.endsWith(`.${d}`);
 }
 
-/**
- * Merge and sanitize a stored/imported config object against DEFAULT_CONFIG.
- */
+export function generateDeviceLabel(slot) {
+  const num = 1000 + Math.floor(Math.random() * 8999);
+  const info = DEVICE_SLOTS[slot % DEVICE_SLOTS.length] || DEVICE_SLOTS[0];
+  return `${info.tag} #${num}`;
+}
+
 export function sanitizeConfig(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const validProfiles = new Set(Object.values(PROFILE_IDS));
@@ -284,6 +387,26 @@ export function sanitizeConfig(raw) {
     ? src.seedRotation
     : DEFAULT_CONFIG.seedRotation;
 
+  const deviceSlot =
+    typeof src.deviceSlot === 'number' && Number.isInteger(src.deviceSlot) && src.deviceSlot >= 0 && src.deviceSlot < DEVICE_SLOTS.length
+      ? src.deviceSlot
+      : 0;
+
+  const deviceLabel =
+    typeof src.deviceLabel === 'string' && src.deviceLabel.trim().length > 0
+      ? src.deviceLabel.trim().slice(0, 48)
+      : `Workstation A #1001`;
+
+  const deviceCreatedAt =
+    typeof src.deviceCreatedAt === 'number' && Number.isFinite(src.deviceCreatedAt)
+      ? src.deviceCreatedAt
+      : 0;
+
+  const regionPreset =
+    typeof src.regionPreset === 'string' && REGION_PRESETS[src.regionPreset]
+      ? src.regionPreset
+      : 'auto';
+
   const whitelistSet = new Set();
   if (Array.isArray(src.whitelist)) {
     for (const item of src.whitelist) {
@@ -306,6 +429,10 @@ export function sanitizeConfig(raw) {
     version: 2,
     enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_CONFIG.enabled,
     profile,
+    deviceSlot,
+    deviceLabel,
+    deviceCreatedAt,
+    regionPreset,
     modules,
     webrtcPolicy,
     stripClientHints: typeof src.stripClientHints === 'boolean'
@@ -321,9 +448,6 @@ export function sanitizeConfig(raw) {
   };
 }
 
-/**
- * Resolve effective runtime config for a specific hostname.
- */
 export function resolveSiteConfig(config, hostname) {
   const whitelisted = Boolean(
     hostname && config.whitelist.some((d) => hostMatchesDomain(hostname, d))
@@ -333,6 +457,8 @@ export function resolveSiteConfig(config, hostname) {
       enabled: false,
       whitelisted,
       profile: config.profile,
+      deviceSlot: config.deviceSlot || 0,
+      region: REGION_PRESETS.auto,
       modules: Object.fromEntries(MODULE_DEFINITIONS.map((m) => [m.id, false])),
     };
   }
@@ -347,11 +473,15 @@ export function resolveSiteConfig(config, hostname) {
     }
   }
 
+  const region = REGION_PRESETS[config.regionPreset] || REGION_PRESETS.auto;
+
   if (overrideProfile && PROFILES[overrideProfile]) {
     return {
       enabled: true,
       whitelisted: false,
       profile: overrideProfile,
+      deviceSlot: config.deviceSlot || 0,
+      region,
       modules: { ...PROFILES[overrideProfile].modules },
     };
   }
@@ -360,6 +490,8 @@ export function resolveSiteConfig(config, hostname) {
     enabled: true,
     whitelisted: false,
     profile: config.profile,
+    deviceSlot: config.deviceSlot || 0,
+    region,
     modules: { ...config.modules },
   };
 }

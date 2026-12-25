@@ -136,6 +136,8 @@
           pendingConfig = {
             enabled: response.enabled,
             profile: response.profile,
+            deviceSlot: response.deviceSlot,
+            region: response.region,
             modules: response.modules,
             seed: response.seed,
             forceResetLocks,
