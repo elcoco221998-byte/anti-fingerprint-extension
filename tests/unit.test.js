@@ -362,15 +362,16 @@ test('Canvas edge-aware perturbation preserves solid fills & tiny probes, alters
       const solidRead = solid.getContext('2d').getImageData(0, 0, 20, 20);
       const solidUnchanged = solidBefore.every((v, i) => v === solidRead.data[i]);
 
-      // 2. Gradient/anti-aliased 40x40 canvas -> MUST be perturbed by at most +-1 LSB, deterministically
+      // 2. Anti-aliased semi-transparent 40x40 canvas -> RGB MUST stay 100% untouched, alpha LSB flipped by <=1 deterministically
       const complex = new HTMLCanvasElement(40, 40);
       for (let y = 0; y < 40; y++) {
         for (let x = 0; x < 40; x++) {
           const idx = (y * 40 + x) * 4;
-          complex._imgData.data[idx] = (x * 6) & 255;
-          complex._imgData.data[idx + 1] = (y * 6) & 255;
-          complex._imgData.data[idx + 2] = ((x + y) * 3) & 255;
-          complex._imgData.data[idx + 3] = 255;
+          complex._imgData.data[idx] = 0;
+          complex._imgData.data[idx + 1] = 255;
+          complex._imgData.data[idx + 2] = 0;
+          // Smooth anti-aliased alpha transition 40..236
+          complex._imgData.data[idx + 3] = 40 + (((x + y) * 3) % 196);
         }
       }
       const origCopy = Array.from(complex._imgData.data);
@@ -378,16 +379,20 @@ test('Canvas edge-aware perturbation preserves solid fills & tiny probes, alters
       const read2 = Array.from(complex.getContext('2d').getImageData(0, 0, 40, 40).data);
 
       let diffs = 0;
+      let rgbDiffs = 0;
       let maxDelta = 0;
       for (let i = 0; i < origCopy.length; i++) {
         const d = Math.abs(origCopy[i] - read1[i]);
-        if (d > 0) diffs++;
+        if (d > 0) {
+          diffs++;
+          if ((i & 3) !== 3) rgbDiffs++;
+        }
         if (d > maxDelta) maxDelta = d;
       }
       const deterministic = read1.every((v, i) => v === read2[i]);
       const liveCanvasUntouched = origCopy.every((v, i) => v === complex._imgData.data[i]);
 
-      return { solidUnchanged, diffs, maxDelta, deterministic, liveCanvasUntouched, sig: read1.join(',') };
+      return { solidUnchanged, diffs, rgbDiffs, maxDelta, deterministic, liveCanvasUntouched, sig: read1.join(',') };
     })();
   `;
 
@@ -395,8 +400,9 @@ test('Canvas edge-aware perturbation preserves solid fills & tiny probes, alters
   const resB = vm.runInContext(testScript, realmB.ctx);
 
   assert.equal(resA.solidUnchanged, true, 'Solid color canvas must stay untouched');
-  assert.ok(resA.diffs > 0, 'Complex anti-aliased canvas must be perturbed');
-  assert.equal(resA.maxDelta, 1, 'Perturbation must never exceed +-1 LSB');
+  assert.equal(resA.rgbDiffs, 0, 'RGB channels must NEVER be modified');
+  assert.ok(resA.diffs > 0, 'Anti-aliased semi-transparent canvas must flip alpha LSB');
+  assert.equal(resA.maxDelta, 1, 'Alpha perturbation must never exceed +-1 LSB');
   assert.equal(resA.deterministic, true, 'Repeated reads on same origin must be 100% deterministic');
   assert.equal(resA.liveCanvasUntouched, true, 'Original live canvas must never be mutated');
   assert.notEqual(resA.sig, resB.sig, 'Different origins must produce different canvas fingerprints');

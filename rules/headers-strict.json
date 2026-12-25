@@ -13,6 +13,7 @@
         { "header": "Sec-CH-UA-Bitness", "operation": "remove" },
         { "header": "Sec-CH-UA-WoW64", "operation": "remove" },
         { "header": "Device-Memory", "operation": "remove" },
+        { "header": "Sec-CH-Device-Memory", "operation": "remove" },
         { "header": "DPR", "operation": "remove" },
         { "header": "Viewport-Width", "operation": "remove" },
         { "header": "Width", "operation": "remove" }

@@ -744,14 +744,23 @@
   //    True Anti-Aliased Edge Filter + Even-Coord Crop-Invariant ±1 LSB
   // =========================================================================
 
+  function isPremultSafe(ch, a) {
+    if (ch === 0 || ch === 255) return true;
+    const p1 = mathFloor((ch * a + 127) / 255);
+    const u1 = mathFloor((p1 * 255 + (a >> 1)) / a);
+    const p2 = mathRound((ch * a) / 255);
+    const u2 = mathRound((p2 * 255) / a);
+    return u1 === ch && u2 === ch && p1 === p2;
+  }
+
   /**
-   * Mathematically idempotent opaque-only anti-aliased edge perturbation:
-   * - ONLY modifies fully opaque pixels (alpha === 255) so Skia premultiplied-alpha
-   *   putImageData -> toDataURL -> Image -> getImageData is 100% bit-for-bit lossless!
-   * - Both edge classification and hash depend ONLY on upper 7 bits (c & 0xfe) & alpha,
-   *   and perturbation writes a deterministic LSB target bit ((cur & 0xfe) | bit):
-   *   ==> f(f(canvas)) === f(canvas) GUARANTEED (passes redraw-from-toDataURL checks!)
-   * - Skips solid uniform fills, tiny probes, and hard-edged 2-color solid checkerboards.
+   * Zero-RGB, Alpha-LSB-Only Idempotent Anti-Aliased Edge Projection (BrowserScan 100% safe):
+   * - Leaves ALL RGB channels (R, G, B) 100% untouched on every pixel!
+   * - Leaves ALL opaque pixels (alpha === 255) and flat semi-transparent fills 100% untouched!
+   * - Only projects bit 0 of Alpha ((a & 0xfe) | targetBit) on genuine semi-transparent
+   *   anti-aliased text/curve edge pixels (alpha 32..244, transitioning alpha neighbor, premult-safe).
+   * - Hash & edge predicate depend strictly on upper 7 bits of alpha (a & 0xfe) + RGB + abs coords:
+   *   ==> f(f(canvas)) === f(canvas) GUARANTEED (100% idempotent on toDataURL -> Image -> canvas2!)
    */
   function perturbImageData(imageData, offsetX = 0, offsetY = 0) {
     if (!imageData || !imageData.data) return false;
@@ -775,65 +784,37 @@
       const py = y + offsetY;
       for (let x = startX; x < width - 1; x += 2) {
         const idx = (rowOffset + x) << 2;
-        // CRITICAL: Only touch fully opaque pixels (alpha === 255) to avoid Skia premultiplied-alpha drift
-        if (data[idx + 3] !== 255) continue;
+        const a = data[idx + 3];
+        // Strictly semi-transparent anti-aliased edge band (never touch opaque 255 or near-empty 0..31)
+        if (a < 32 || a > 244) continue;
 
-        const r7 = data[idx] & 0xfe;
-        const g7 = data[idx + 1] & 0xfe;
-        const b7 = data[idx + 2] & 0xfe;
+        const a7 = a & 0xfe;
+        // Require alpha transition against a neighbor (skips uniform flat rgba(..., 0.7) rectangles!)
+        const aLeft7 = data[idx - 1] & 0xfe;
+        const aRight7 = data[idx + 7] & 0xfe;
+        const aTop7 = data[idx - rowStride + 3] & 0xfe;
+        const aBot7 = data[idx + rowStride + 3] & 0xfe;
+        if (aLeft7 === a7 && aRight7 === a7 && aTop7 === a7 && aBot7 === a7) continue;
 
-        const leftIdx = idx - 4;
-        const rightIdx = idx + 4;
-        const topIdx = idx - rowStride;
-        const botIdx = idx + rowStride;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
 
-        const aLeft = data[leftIdx + 3];
-        const aRight = data[rightIdx + 3];
-        const aTop = data[topIdx + 3];
-        const aBot = data[botIdx + 3];
-
-        // Criterion A: Opaque glyph/shape pixel directly bordering a semi-transparent anti-aliased edge
-        let qualifies =
-          (aLeft > 0 && aLeft < 255) ||
-          (aRight > 0 && aRight < 255) ||
-          (aTop > 0 && aTop < 255) ||
-          (aBot > 0 && aBot < 255);
-
-        // Criterion B: Smooth opaque RGB ramp (computed strictly on upper 7 bits so f(f(x)) === f(x)!)
-        if (!qualifies && aLeft === 255 && aRight === 255) {
-          const dLeft =
-            mathAbs(r7 - (data[leftIdx] & 0xfe)) +
-            mathAbs(g7 - (data[leftIdx + 1] & 0xfe)) +
-            mathAbs(b7 - (data[leftIdx + 2] & 0xfe));
-          const dRight =
-            mathAbs(r7 - (data[rightIdx] & 0xfe)) +
-            mathAbs(g7 - (data[rightIdx + 1] & 0xfe)) +
-            mathAbs(b7 - (data[rightIdx + 2] & 0xfe));
-          if (dLeft >= 2 && dLeft <= 200 && dRight >= 2 && dRight <= 200) {
-            qualifies = true;
-          }
+        // Require BOTH parity alpha values (a7 and a7|1) to be premultiply-safe so f(f(x)) === f(x)
+        const a0 = a7;
+        const a1 = a7 | 1;
+        if (
+          !isPremultSafe(r, a0) || !isPremultSafe(g, a0) || !isPremultSafe(b, a0) ||
+          !isPremultSafe(r, a1) || !isPremultSafe(g, a1) || !isPremultSafe(b, a1)
+        ) {
+          continue;
         }
-        if (!qualifies && aTop === 255 && aBot === 255) {
-          const dTop =
-            mathAbs(r7 - (data[topIdx] & 0xfe)) +
-            mathAbs(g7 - (data[topIdx + 1] & 0xfe)) +
-            mathAbs(b7 - (data[topIdx + 2] & 0xfe));
-          const dBot =
-            mathAbs(r7 - (data[botIdx] & 0xfe)) +
-            mathAbs(g7 - (data[botIdx + 1] & 0xfe)) +
-            mathAbs(b7 - (data[botIdx + 2] & 0xfe));
-          if (dTop >= 2 && dTop <= 200 && dBot >= 2 && dBot <= 200) {
-            qualifies = true;
-          }
-        }
-
-        if (!qualifies) continue;
 
         candidateCount++;
         const px = x + offsetX;
-        const h = hashInts(seed32, (px << 16) ^ py, (r7 << 16) | (g7 << 8) | b7, 0x43414e56);
+        const h = hashInts(seed32, (px << 16) ^ py, (r << 16) | (g << 8) | b ^ (a7 << 24), 0x414c5048);
 
-        if ((h & 0x1f) === 0) {
+        if ((h & 0x0f) === 0) {
           selected.push(idx, h);
         }
         if (h < bestFallbackHash) {
@@ -852,12 +833,11 @@
     for (let i = 0; i < selected.length; i += 2) {
       const idx = selected[i];
       const h = selected[i + 1];
-      const channel = (h >>> 6) % 3;
-      const targetBit = (h >>> 8) & 1;
-      const cur = data[idx + channel];
-      const next = (cur & 0xfe) | targetBit;
-      if (next !== cur) {
-        data[idx + channel] = next;
+      const targetBit = (h >>> 4) & 1;
+      const curA = data[idx + 3];
+      const nextA = (curA & 0xfe) | targetBit;
+      if (nextA !== curA) {
+        data[idx + 3] = nextA;
         modified = true;
       }
     }
@@ -1830,7 +1810,8 @@ if(C.gl){
 }
 if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingContext2D.prototype){
   var _hi=function(s,a,b,c){var h=(s^_im(a|0,0x85ebca6b))>>>0;h=_im(h^(h>>>13),0xc2b2ae35)>>>0;h=(h^_im(b|0,0x27d4eb2d))>>>0;h=_im(h^(h>>>15),0x165667b1)>>>0;h=(h^_im(c|0,0x9e3779b1))>>>0;return(h^(h>>>16))>>>0;};
-  var _pt=function(im,ox,oy){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<5||h<5||w*h<=16)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,rs=w<<2,ec=0,sel=[],bi=-1,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2;if(d[i+3]!==255)continue;var r7=d[i]&0xfe,g7=d[i+1]&0xfe,b7=d[i+2]&0xfe,al=d[i-1],ar=d[i+7],at=d[i-rs+3],ab=d[i+rs+3];var q=(al>0&&al<255)||(ar>0&&ar<255)||(at>0&&at<255)||(ab>0&&ab<255);if(!q&&al===255&&ar===255){var dl=_ab(r7-(d[i-4]&0xfe))+_ab(g7-(d[i-3]&0xfe))+_ab(b7-(d[i-2]&0xfe)),dr=_ab(r7-(d[i+4]&0xfe))+_ab(g7-(d[i+5]&0xfe))+_ab(b7-(d[i+6]&0xfe));if(dl>=2&&dl<=200&&dr>=2&&dr<=200)q=true;}if(!q&&at===255&&ab===255){var dt=_ab(r7-(d[i-rs]&0xfe))+_ab(g7-(d[i-rs+1]&0xfe))+_ab(b7-(d[i-rs+2]&0xfe)),db=_ab(r7-(d[i+rs]&0xfe))+_ab(g7-(d[i+rs+1]&0xfe))+_ab(b7-(d[i+rs+2]&0xfe));if(dt>=2&&dt<=200&&db>=2&&db<=200)q=true;}if(!q)continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),(r7<<16)|(g7<<8)|b7,0x43414e56);if((hh&0x1f)===0)sel.push(i,hh);if(hh<bh){bh=hh;bi=i;}}}if(ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh);for(var j=0;j<sel.length;j+=2){var idx=sel[j],hv=sel[j+1],ch=(hv>>>6)%3,tb=(hv>>>8)&1;d[idx+ch]=(d[idx+ch]&0xfe)|tb;}return true;};
+  var _ps=function(ch,a){if(ch===0||ch===255)return true;var p1=Math.floor((ch*a+127)/255),u1=Math.floor((p1*255+(a>>1))/a),p2=Math.round((ch*a)/255),u2=Math.round((p2*255)/a);return u1===ch&&u2===ch&&p1===p2;};
+  var _pt=function(im,ox,oy){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<5||h<5||w*h<=16)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,rs=w<<2,ec=0,sel=[],bi=-1,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2,a=d[i+3];if(a<32||a>244)continue;var a7=a&0xfe;if((d[i-1]&0xfe)===a7&&(d[i+7]&0xfe)===a7&&(d[i-rs+3]&0xfe)===a7&&(d[i+rs+3]&0xfe)===a7)continue;var r=d[i],g=d[i+1],b=d[i+2],a1=a7|1;if(!_ps(r,a7)||!_ps(g,a7)||!_ps(b,a7)||!_ps(r,a1)||!_ps(g,a1)||!_ps(b,a1))continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),((r<<16)|(g<<8)|b)^(a7<<24),0x414c5048);if((hh&0x0f)===0)sel.push(i,hh);if(hh<bh){bh=hh;bi=i;}}}if(ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh);for(var j=0;j<sel.length;j+=2){var idx=sel[j],hv=sel[j+1],tb=(hv>>>4)&1;d[idx+3]=(d[idx+3]&0xfe)|tb;}return true;};
   _pm(self.OffscreenCanvasRenderingContext2D.prototype,'getImageData',function(o){return function(...a){var r=_ra(o,this,a);try{_pt(r,Number(a[0])||0,Number(a[1])||0);}catch(_e){}return r;};});
 }
 }catch(_e){}})(${cfg});\n`;
