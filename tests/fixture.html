@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>AegisFP Stealth Audit Fixture</title>
+    <title>AegisFP v2.1 Red-Team Stealth Audit Fixture</title>
   </head>
   <body>
     <div id="probeBox" style="font-family: sans-serif; font-size: 16px; width: 180.5px; padding: 6px;">
@@ -31,9 +31,12 @@
           ['toDataURL', HTMLCanvasElement.prototype.toDataURL],
           ['toBlob', HTMLCanvasElement.prototype.toBlob],
           ['getImageData', CanvasRenderingContext2D.prototype.getImageData],
+          ['measureText', CanvasRenderingContext2D.prototype.measureText],
+          ['textWidthGet', Object.getOwnPropertyDescriptor(TextMetrics.prototype, 'width').get],
           ['glGetParameter', WebGLRenderingContext.prototype.getParameter],
           ['getChannelData', AudioBuffer.prototype.getChannelData],
           ['getBoundingClientRect', Element.prototype.getBoundingClientRect],
+          ['rectWidthGet', Object.getOwnPropertyDescriptor(DOMRectReadOnly.prototype, 'width').get],
           ['hwGet', Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get],
           ['iframeCWGet', Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get],
         ];
@@ -63,7 +66,33 @@
           try { Function.prototype.toString.call({}); return false; } catch (e) { return e instanceof TypeError; }
         });
 
-        // 3. Canvas 2D: solid canary passes, rich text/gradient deterministic
+        // 3. Red-Team Error.stack sanitization (zero chrome-extension:// or main.js stack frames!)
+        safe('errorStackZeroExtensionLeak', () => {
+          const triggers = [
+            () => Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get.call({}),
+            () => HTMLCanvasElement.prototype.toDataURL.call({}),
+            () => WebGLRenderingContext.prototype.getParameter.call({}),
+            () => Element.prototype.getBoundingClientRect.call({}),
+            () => Object.getOwnPropertyDescriptor(DOMRectReadOnly.prototype, 'width').get.call({}),
+            () => Function.prototype.toString.call({}),
+            () => window.Worker('blob:test'),
+          ];
+          for (const trig of triggers) {
+            try {
+              trig();
+              return false;
+            } catch (e) {
+              const st = String(e && e.stack ? e.stack : '');
+              if (/chrome-extension:\/\/|src\/inject\/main\.js/i.test(st)) {
+                results.errors.push('Stack leak: ' + st);
+                return false;
+              }
+            }
+          }
+          return true;
+        });
+
+        // 4. Canvas 2D: solid canary passes, rich drawing deterministic, AND sub-region pixel parity!
         safe('canvasSolidCanaryUntouched', () => {
           const c = document.createElement('canvas');
           c.width = 24;
@@ -78,7 +107,7 @@
           return true;
         });
 
-        safe('canvasRichDeterministic', () => {
+        safe('canvasRichAndSubRegionParity', () => {
           const c = document.createElement('canvas');
           c.width = 220;
           c.height = 60;
@@ -91,32 +120,71 @@
           ctx.fillStyle = '#0f172a';
           ctx.font = '18px Arial';
           ctx.fillText('AegisFP Canvas Probe 123', 10, 36);
+
           const u1 = c.toDataURL();
           const u2 = c.toDataURL();
           results.metrics.canvasHashLen = u1.length;
           results.metrics.canvasSample = u1.slice(-64);
-          return u1 === u2 && u1.startsWith('data:image/png;base64,');
+
+          // Compare full getImageData vs cropped sub-region (20, 10, 80, 40) on interior pixels
+          const full = ctx.getImageData(0, 0, 220, 60);
+          const crop = ctx.getImageData(20, 10, 80, 40);
+          let parityOk = true;
+          for (let y = 1; y < 39; y++) {
+            for (let x = 1; x < 79; x++) {
+              const ci = (y * 80 + x) * 4;
+              const fi = ((y + 10) * 220 + (x + 20)) * 4;
+              if (
+                crop.data[ci] !== full.data[fi] ||
+                crop.data[ci + 1] !== full.data[fi + 1] ||
+                crop.data[ci + 2] !== full.data[fi + 2] ||
+                crop.data[ci + 3] !== full.data[fi + 3]
+              ) {
+                parityOk = false;
+                break;
+              }
+            }
+            if (!parityOk) break;
+          }
+          return u1 === u2 && u1.startsWith('data:image/png;base64,') && parityOk;
         });
 
-        // 4. WebGL coherent GPU profile (if WebGL context available)
+        // 5. TextMetrics native prototype integrity
+        safe('textMetricsNativeStealth', () => {
+          const c = document.createElement('canvas');
+          const ctx = c.getContext('2d');
+          ctx.font = '16px Arial';
+          const m1 = ctx.measureText('AegisFP Font Probe');
+          const m2 = ctx.measureText('AegisFP Font Probe');
+          return (
+            m1 instanceof TextMetrics &&
+            Object.getOwnPropertyNames(m1).length === 0 &&
+            m1.width === m2.width &&
+            m1.width > 0
+          );
+        });
+
+        // 6. WebGL coherent GPU profile
+        let mainWebglVendor = null;
+        let mainWebglRenderer = null;
         safe('webglCheck', () => {
           const c = document.createElement('canvas');
           const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
           if (!gl) {
             results.metrics.webglAvailable = false;
-            return true; // Headless without GPU may not have WebGL
+            return true;
           }
           results.metrics.webglAvailable = true;
           const ext = gl.getExtension('WEBGL_debug_renderer_info');
           if (!ext) return true;
-          const vendor = gl.getParameter(ext.UNMASKED_VENDOR_WEBGL);
-          const renderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
-          results.metrics.webglVendor = vendor;
-          results.metrics.webglRenderer = renderer;
-          return typeof vendor === 'string' && typeof renderer === 'string' && renderer.length > 5;
+          mainWebglVendor = gl.getParameter(ext.UNMASKED_VENDOR_WEBGL);
+          mainWebglRenderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+          results.metrics.webglVendor = mainWebglVendor;
+          results.metrics.webglRenderer = mainWebglRenderer;
+          return typeof mainWebglVendor === 'string' && typeof mainWebglRenderer === 'string' && mainWebglRenderer.length > 5;
         });
 
-        // 5. AudioContext deterministic
+        // 7. AudioContext deterministic
         try {
           const ac = new OfflineAudioContext(1, 1024, 44100);
           const osc = ac.createOscillator();
@@ -134,23 +202,30 @@
           results.errors.push('audio: ' + err.message);
         }
 
-        // 6. DOMRect & DOMRectList invariants
-        safe('domRectInvariants', () => {
+        // 8. Native C++ DOMRect & DOMRectList slot integrity + untouched manual DOMRect
+        safe('domRectNativeSlotIntegrity', () => {
           const box = document.getElementById('probeBox');
           const r = box.getBoundingClientRect();
           const list = box.getClientRects();
+          const lenGetter = Object.getOwnPropertyDescriptor(DOMRectList.prototype, 'length').get;
+          const nativeLen = lenGetter.call(list); // Fails with Illegal invocation if list is a fake JS object!
+          const manual = new DOMRect(1, 2, 3, 4);
           results.metrics.rectWidth = r.width;
           return (
             r instanceof DOMRect &&
+            Object.getOwnPropertyNames(r).length === 0 &&
             Math.abs((r.left + r.width) - r.right) < 1e-9 &&
             Math.abs((r.top + r.height) - r.bottom) < 1e-9 &&
+            r.toJSON().width === r.width &&
             list instanceof DOMRectList &&
-            list.length >= 1 &&
-            list[0] instanceof DOMRect
+            nativeLen === list.length &&
+            nativeLen >= 1 &&
+            list[0] instanceof DOMRect &&
+            manual.x === 1 && manual.y === 2 && manual.width === 3 && manual.height === 4
           );
         });
 
-        // 7. Hardware & Screen
+        // 9. Hardware & Screen
         safe('hardwareBuckets', () => {
           results.metrics.hardwareConcurrency = navigator.hardwareConcurrency;
           results.metrics.deviceMemory = navigator.deviceMemory;
@@ -162,24 +237,52 @@
           );
         });
 
-        // 8. Synchronous about:blank Iframe consistency + cross-realm toString stealth!
-        safe('iframeConsistencyAndStealth', () => {
-          const iframe = document.createElement('iframe');
-          document.body.appendChild(iframe);
-          const iw = iframe.contentWindow;
-          const sameHW = iw.navigator.hardwareConcurrency === navigator.hardwareConcurrency;
-          const sameMem = iw.navigator.deviceMemory === navigator.deviceMemory;
-          const crossRealmToString1 = /\[native code\]/.test(
-            window.Function.prototype.toString.call(iw.HTMLCanvasElement.prototype.toDataURL)
+        // 10. MediaDevices native MediaDeviceInfo prototype integrity
+        try {
+          if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+            const devs = await navigator.mediaDevices.enumerateDevices();
+            const devIdGetter = Object.getOwnPropertyDescriptor(MediaDeviceInfo.prototype, 'deviceId').get;
+            results.checks.mediaDevicesNativeIntegrity = devs.every(
+              (d) =>
+                d instanceof MediaDeviceInfo &&
+                Object.getOwnPropertyNames(d).length === 0 &&
+                devIdGetter.call(d) === d.deviceId
+            );
+          } else {
+            results.checks.mediaDevicesNativeIntegrity = true;
+          }
+        } catch (err) {
+          results.checks.mediaDevicesNativeIntegrity = false;
+          results.errors.push('mediaDevices: ' + err.message);
+        }
+
+        // 11. Multi-level nested iframes (parent -> child -> grandchild) + srcdoc adoption + cross-realm toString!
+        safe('nestedIframeAndSrcdocStealth', () => {
+          const iframe1 = document.createElement('iframe');
+          document.body.appendChild(iframe1);
+          const iw1 = iframe1.contentWindow;
+
+          const iframe2 = iw1.document.createElement('iframe');
+          iw1.document.body.appendChild(iframe2);
+          const iw2 = iframe2.contentWindow;
+
+          const sameHW =
+            iw1.navigator.hardwareConcurrency === navigator.hardwareConcurrency &&
+            iw2.navigator.hardwareConcurrency === navigator.hardwareConcurrency;
+          const sameMem =
+            iw1.navigator.deviceMemory === navigator.deviceMemory &&
+            iw2.navigator.deviceMemory === navigator.deviceMemory;
+          const cross1 = /\[native code\]/.test(
+            window.Function.prototype.toString.call(iw2.HTMLCanvasElement.prototype.toDataURL)
           );
-          const crossRealmToString2 = /\[native code\]/.test(
-            iw.Function.prototype.toString.call(window.HTMLCanvasElement.prototype.toDataURL)
+          const cross2 = /\[native code\]/.test(
+            iw2.Function.prototype.toString.call(window.HTMLCanvasElement.prototype.toDataURL)
           );
-          iframe.remove();
-          return sameHW && sameMem && crossRealmToString1 && crossRealmToString2;
+          iframe1.remove();
+          return sameHW && sameMem && cross1 && cross2;
         });
 
-        // 9. Blob Worker hardwareConcurrency coherence + Worker constructor stealth!
+        // 12. Worker constructor stealth + Classic Blob (HW + WebGL) + Module Blob + Data URL Worker coherence!
         safe('workerConstructorStealth', () => {
           const isNativeStr = /\[native code\]/.test(window.Worker.toString());
           const hasProto = window.Worker.prototype && window.Worker.prototype.constructor === window.Worker;
@@ -190,27 +293,76 @@
           return isNativeStr && hasProto && cyclicThrows && noNewThrows;
         });
 
+        async function runWorkerProbe(url, opts) {
+          const w = new Worker(url, opts);
+          try {
+            return await new Promise((resolve, reject) => {
+              const t = setTimeout(() => reject(new Error('Worker timeout')), 4000);
+              w.onmessage = (e) => { clearTimeout(t); resolve(e.data); };
+              w.onerror = (e) => { clearTimeout(t); reject(new Error(e.message || 'Worker error')); };
+            });
+          } finally {
+            w.terminate();
+          }
+        }
+
         try {
-          const blob = new Blob([
-            'postMessage({ cores: navigator.hardwareConcurrency, mem: navigator.deviceMemory, ts: Function.prototype.toString.call(Object.getOwnPropertyDescriptor(WorkerNavigator.prototype, "hardwareConcurrency").get) });'
-          ], { type: 'application/javascript' });
-          const url = URL.createObjectURL(blob);
-          const w = new Worker(url);
-          const workerData = await new Promise((resolve, reject) => {
-            const t = setTimeout(() => reject(new Error('Worker timeout')), 4000);
-            w.onmessage = (e) => { clearTimeout(t); resolve(e.data); };
-            w.onerror = (e) => { clearTimeout(t); reject(new Error(e.message || 'Worker error')); };
-          });
-          w.terminate();
-          URL.revokeObjectURL(url);
-          results.metrics.workerCores = workerData.cores;
-          results.metrics.workerMem = workerData.mem;
-          results.checks.blobWorkerCoherence =
-            workerData.cores === navigator.hardwareConcurrency &&
-            workerData.mem === navigator.deviceMemory &&
-            /\[native code\]/.test(workerData.ts);
+          const classicCode = `
+            let glVendor = null, glRenderer = null;
+            try {
+              const oc = new OffscreenCanvas(32, 32);
+              const gl = oc.getContext('webgl');
+              if (gl) {
+                const ext = gl.getExtension('WEBGL_debug_renderer_info');
+                if (ext) {
+                  glVendor = gl.getParameter(ext.UNMASKED_VENDOR_WEBGL);
+                  glRenderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+                }
+              }
+            } catch {}
+            postMessage({
+              cores: navigator.hardwareConcurrency,
+              mem: navigator.deviceMemory,
+              glVendor,
+              glRenderer,
+              ts: Function.prototype.toString.call(Object.getOwnPropertyDescriptor(WorkerNavigator.prototype, "hardwareConcurrency").get)
+            });
+          `;
+          const classicUrl = URL.createObjectURL(new Blob([classicCode], { type: 'application/javascript' }));
+          const classicRes = await runWorkerProbe(classicUrl);
+          URL.revokeObjectURL(classicUrl);
+
+          const modUrl = URL.createObjectURL(
+            new Blob(['postMessage({ cores: navigator.hardwareConcurrency, mem: navigator.deviceMemory });'], { type: 'application/javascript' })
+          );
+          const modRes = await runWorkerProbe(modUrl, { type: 'module' });
+          URL.revokeObjectURL(modUrl);
+
+          const dataUrl = 'data:application/javascript,' + encodeURIComponent(
+            'postMessage({ cores: navigator.hardwareConcurrency, mem: navigator.deviceMemory });'
+          );
+          const dataRes = await runWorkerProbe(dataUrl);
+
+          results.metrics.workerCores = classicRes.cores;
+          results.metrics.workerMem = classicRes.mem;
+          results.metrics.workerWebglRenderer = classicRes.glRenderer;
+
+          const glMatch =
+            !mainWebglRenderer ||
+            !classicRes.glRenderer ||
+            (classicRes.glVendor === mainWebglVendor && classicRes.glRenderer === mainWebglRenderer);
+
+          results.checks.workerFullCoherence =
+            classicRes.cores === navigator.hardwareConcurrency &&
+            classicRes.mem === navigator.deviceMemory &&
+            glMatch &&
+            /\[native code\]/.test(classicRes.ts) &&
+            modRes.cores === navigator.hardwareConcurrency &&
+            modRes.mem === navigator.deviceMemory &&
+            dataRes.cores === navigator.hardwareConcurrency &&
+            dataRes.mem === navigator.deviceMemory;
         } catch (err) {
-          results.checks.blobWorkerCoherence = false;
+          results.checks.workerFullCoherence = false;
           results.errors.push('worker: ' + err.message);
         }
 

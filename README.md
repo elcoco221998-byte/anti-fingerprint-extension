@@ -10,16 +10,16 @@ Muchas extensiones inyectan etiquetas `<script>` en el DOM, usan `Proxy` detecta
 
 **AegisFP** evita esos fallos por diseño:
 
-| Desafío | Enfoque clásico (detectable / frágil) | Enfoque **AegisFP** |
+| Desafío | Enfoque clásico (detectable / frágil) | Enfoque **AegisFP v2.1 (Ghost Core)** |
 |---|---|---|
 | **Momento de inyección** | Inyección `<script>` desde `ISOLATED` (race condition + rastro en DOM/CSP) | Registro dinámico MV3 en `world: "MAIN"` a `document_start` con bootstrap síncrono por perfil. **0 rastros en el DOM** y **0 globales** en `window`. |
-| **Enmascaramiento V8** | `Proxy` (falla `Object.setPrototypeOf(fn, fn)`) o `function(){}` (expone `.prototype` y es constructor) | Métodos shorthand enmascarados + constructores nativos preservados: pasa `Function.prototype.toString`, `Object.setPrototypeOf` cíclico, `new fn()`, `length`, `name` e `Illegal invocation`. |
-| **Canvas 2D** | Muta el canvas visible o ensucia colores sólidos (detectado por canarios 1×1 y rompe editores) | Clona en canvas temporal sin mutar el visible; aplica perturbación determinista **±1 LSB únicamente en píxeles de borde anti-aliased**. Colores sólidos y probes pequeños quedan intactos. |
-| **WebGL / GPU** | Strings de GPU imposibles para el SO (ej. Apple M1 en Windows) | Selección determinista desde cohortes reales **coherentes con el sistema operativo real** (Windows ANGLE / macOS Metal / Linux Mesa) + `readPixels` por bordes. |
+| **Enmascaramiento V8 y Stack Traces** | `Proxy` (falla `Object.setPrototypeOf(fn, fn)`) y fugas `chrome-extension://` en `err.stack` | Métodos shorthand + constructores nativos preservados + **sanitización automática de `Error.stack`**: pasa `toString`, `Object.setPrototypeOf` cíclico, `new fn()`, `Illegal invocation` y cero marcos `chrome-extension://`. |
+| **Canvas 2D y TextMetrics** | Muta el canvas visible, ensucia colores sólidos o diverge en `getImageData` recortados | Perturbación local `±1 LSB` alineada por coordenadas absolutas pares en píxeles de borde anti-aliased: **paridad pixel-exacta** entre `toDataURL`, `toBlob` y cualquier recorte `getImageData(sx, sy, sw, sh)`, más `TextMetrics` nativo vía `WeakMap`. |
+| **WebGL / GPU** | Strings de GPU imposibles para el SO (ej. Apple M1 en Windows) | Selección determinista desde cohortes reales **coherentes con el sistema operativo real** (Windows ANGLE / macOS Metal / Linux Mesa), límites `MAX_TEXTURE_SIZE`/`MAX_VIEWPORT_DIMS` coherentes y `readPixels` por bordes. |
 | **AudioContext** | Ruido audible o inconsistente al releer `getChannelData` | Ruido determinista inaudible (`~1e-7`, `< -140 dB`), aplicado una sola vez por `AudioBuffer` (`WeakSet`) y saltando buffers silenciosos. |
-| **ClientRects / Fuentes** | Desplazamientos grandes que rompen tooltips o violan `right === left + width` | Micro-desplazamiento subpíxel coherente (`±0.0003 px`) preservando todas las invariantes `DOMRect` y `DOMRectList`. |
-| **Iframes & Workers** | Mismatch entre ventana principal, `about:blank` / `srcdoc` y `Blob Worker` | Adopción síncrona de iframes same-origin en el mismo cierre (`nativeStringMap` compartido cross-realm) y coherencia de `hardwareConcurrency` / `deviceMemory` en Blob Workers. |
-| **WebRTC** | Bloqueo brusco en JS que rompe Google Meet / Zoom | Usa la API nativa `chrome.privacy.network.webRTCIPHandlingPolicy` (`default_public_interface_only` en Equilibrado; `disable_non_proxied_udp` + filtro SDP en Estricto). |
+| **ClientRects y MediaDevices** | Objetos falsos con `Object.create` que fallan slots internos C++ (`Illegal invocation`) | Devuelve las **instancias nativas reales de Blink** (`DOMRect`, `DOMRectList`, `MediaDeviceInfo`, `BatteryManager`) con overrides privados por `WeakMap` en sus prototipos. |
+| **Iframes y Workers** | Mismatch entre ventana principal, iframes anidados y Workers (`blob:` / `module` / `data:`) | Adopción recursiva de iframes same-origin a cualquier profundidad (`nativeStringMap` compartido cross-realm) + sincronización completa de `hardwareConcurrency`, `deviceMemory`, **WebGL GPU** y **OffscreenCanvas** en Workers classic, module y `data:`. |
+| **WebRTC y Client Hints** | Bloqueo brusco en JS que rompe Google Meet / Zoom | API nativa `chrome.privacy.network.webRTCIPHandlingPolicy`, normalización coherente de `navigator.userAgentData.getHighEntropyValues` en modo estricto y reglas `declarativeNetRequest`. |
 | **Lista blanca** | Sigue inyectando código y hace `if (whitelisted) return;` | Usa `excludeMatches` nativo de `chrome.scripting`: **0% de código inyectado** en sitios en lista blanca. |
 
 ---

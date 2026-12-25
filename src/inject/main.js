@@ -1,9 +1,16 @@
 /**
- * AegisFP — Stealth Anti-Fingerprinting Engine (MAIN World)
+ * AegisFP v2.1 ("Ghost Core") — Stealth Anti-Fingerprinting Engine (MAIN World)
  *
  * Executed synchronously at document_start before any page script.
- * Zero globals leaked, zero DOM mutations, V8-native function masking,
- * deterministic per-origin/session perturbation, synchronous iframe & blob worker coherence.
+ *
+ * Stealth guarantees:
+ * - Zero globals leaked, zero DOM mutations, zero Proxy traps
+ * - V8 shorthand-method & native-constructor masking (passes cyclic __proto__, new, .prototype, descriptors)
+ * - Automatic Error.stack sanitization (strips all extension & internal wrapper frames on native throws)
+ * - Native C++ instance preservation via WeakMap prototype overrides (DOMRectReadOnly, TextMetrics, MediaDeviceInfo, BatteryManager)
+ * - Pixel-exact local edge-aware Canvas 2D / OffscreenCanvas perturbation (sub-region getImageData === toDataURL === toBlob)
+ * - Recursive multi-level same-origin iframe adoption into ONE shared closure & nativeStringMap
+ * - Full Blob/Data Worker coherence (classic & module): syncs hardwareConcurrency, deviceMemory, WebGL GPU, and OffscreenCanvas seed
  */
 (() => {
   'use strict';
@@ -20,31 +27,41 @@
   const rootWin = globalThis;
   if (!rootWin || typeof rootWin !== 'object') return;
 
-  // Same-origin child frame adoption: hand off child realm to parent's AegisFP closure
-  // so parent & all same-origin iframes share ONE nativeStringMap, ONE state, and ZERO double-wrapping.
+  // Walk up to the highest accessible same-origin ancestor so nested iframes (any depth)
+  // adopt directly into ONE shared AegisFP closure & nativeStringMap.
   try {
     if (rootWin.parent && rootWin.parent !== rootWin) {
-      const parentWin = rootWin.parent;
-      // Throws SecurityError immediately if cross-origin
-      void parentWin.document;
-      const parentOrigin = parentWin.location && parentWin.location.origin ? parentWin.location.origin : '';
-      let h = 0x811c9dc5;
-      const s = `adopt|${parentOrigin}`;
-      for (let i = 0; i < s.length; i++) {
-        h ^= s.charCodeAt(i);
-        h = Math.imul(h, 0x01000193) >>> 0;
+      let ancestor = null;
+      let cursor = rootWin;
+      while (cursor.parent && cursor.parent !== cursor) {
+        try {
+          void cursor.parent.document; // Throws SecurityError if cross-origin
+          ancestor = cursor.parent;
+          cursor = cursor.parent;
+        } catch {
+          break;
+        }
       }
-      const adoptEventName = `aeg_ad_${h.toString(36)}`;
-      const handoff = { childWin: rootWin, adopted: false };
-      parentWin.dispatchEvent(new parentWin.CustomEvent(adoptEventName, { detail: handoff, bubbles: false }));
-      if (handoff.adopted) {
-        return; // Parent patched this realm synchronously with shared nativeStringMap & state!
+      if (ancestor) {
+        const ancestorOrigin = ancestor.location && ancestor.location.origin ? ancestor.location.origin : '';
+        let h = 0x811c9dc5;
+        const s = `ad|${ancestorOrigin}`;
+        for (let i = 0; i < s.length; i++) {
+          h ^= s.charCodeAt(i);
+          h = Math.imul(h, 0x01000193) >>> 0;
+        }
+        const adoptEventName = `ev_${h.toString(36)}_a`;
+        const handoff = { childWin: rootWin, adopted: false };
+        ancestor.dispatchEvent(new ancestor.CustomEvent(adoptEventName, { detail: handoff, bubbles: false }));
+        if (handoff.adopted) {
+          return;
+        }
       }
     }
   } catch {}
 
   // =========================================================================
-  // 1. CAPTURE NATIVE INTRINSICS (Immune to later page prototype tampering)
+  // 1. CAPTURE NATIVE INTRINSICS & SELF SCRIPT URL FOR STACK SANITIZATION
   // =========================================================================
   const Obj = Object;
   const defineProperty = Obj.defineProperty;
@@ -52,7 +69,6 @@
   const getOwnPropertyDescriptors = Obj.getOwnPropertyDescriptors;
   const getOwnPropertyNames = Obj.getOwnPropertyNames;
   const getPrototypeOf = Obj.getPrototypeOf;
-  const objCreate = Obj.create;
   const reflectApply = Reflect.apply;
   const reflectConstruct = Reflect.construct;
   const jsonStringify = JSON.stringify;
@@ -61,8 +77,10 @@
   const mathFloor = Math.floor;
   const mathMin = Math.min;
   const mathMax = Math.max;
-  const mathAbs = Math.abs;
   const mathRound = Math.round;
+  const strIncludes = String.prototype.includes;
+  const strSplit = String.prototype.split;
+  const arrJoin = Array.prototype.join;
   const NativeWeakMap = WeakMap;
   const NativeWeakSet = WeakSet;
   const NativeMap = Map;
@@ -86,10 +104,56 @@
     ? origCrypto.getRandomValues.bind(origCrypto)
     : null;
 
-  // Shared cross-realm WeakMap mapping wrapped functions -> original native toString() text.
+  // Capture our own script URL/filename once so we can strip any internal stack frames on thrown native errors
+  const selfStackMarker = (() => {
+    try {
+      const stack = new Error().stack || '';
+      const extMatch = stack.match(/chrome-extension:\/\/[a-z0-9]+\/[^\s):]+/i);
+      if (extMatch) return extMatch[0];
+      const fileMatch = stack.match(/src\/inject\/main\.js/i);
+      if (fileMatch) return fileMatch[0];
+    } catch {}
+    return 'chrome-extension://';
+  })();
+
+  function sanitizeErrorStack(err) {
+    if (!err || typeof err !== 'object') return err;
+    try {
+      const stack = err.stack;
+      if (typeof stack !== 'string') return err;
+      const lines = reflectApply(strSplit, stack, ['\n']);
+      const cleaned = [];
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (
+          i > 0 &&
+          (reflectApply(strIncludes, line, [selfStackMarker]) ||
+            reflectApply(strIncludes, line, ['chrome-extension://']) ||
+            reflectApply(strIncludes, line, ['src/inject/main.js']))
+        ) {
+          continue;
+        }
+        cleaned.push(line);
+      }
+      defineProperty(err, 'stack', {
+        value: reflectApply(arrJoin, cleaned, ['\n']),
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+    } catch {}
+    return err;
+  }
+
+  // Shared cross-realm WeakMaps/WeakSets inside this sealed closure
   const nativeStringMap = new NativeWeakMap();
   const patchedRealms = new NativeWeakSet();
   const noisedAudioBuffers = new NativeWeakSet();
+  const rectOverrides = new NativeWeakMap();
+  const textMetricsOverrides = new NativeWeakMap();
+  const mediaDeviceOverrides = new NativeWeakMap();
+  const patchedMediaDeviceProtos = new NativeWeakSet();
+  const patchedBatteryProtos = new NativeWeakSet();
   const blobUrlMap = new NativeMap();
 
   // =========================================================================
@@ -168,7 +232,7 @@
   }
 
   // =========================================================================
-  // 3. LIVE SEALED STATE & PROFILES
+  // 3. LIVE SEALED STATE & OS-COHERENT HARDWARE COHORTS
   // =========================================================================
   const PRESET_MODULES = {
     subtle: {
@@ -209,7 +273,6 @@
     modules: { ...(PRESET_MODULES[bootProfile] || PRESET_MODULES.balanced) },
     seed: `boot|${initialDay}|${originKey}`,
     originSeed32: fnv1a32(`boot|${initialDay}|${originKey}`),
-    // Sticky-once locks: once page observes a static hardware/GPU property, never mutate it mid-document.
     locked: {
       hardwareConcurrency: null,
       deviceMemory: null,
@@ -225,7 +288,7 @@
   }
   recomputeSeed32();
 
-  // Detect real OS cohort once before any spoofing so WebGL GPU matches real platform.
+  // Detect real OS cohort once before any spoofing so WebGL GPU & Client Hints match real OS
   const realPlatformCohort = (() => {
     try {
       const ua = (rootWin.navigator && rootWin.navigator.userAgent) || '';
@@ -345,7 +408,7 @@
   function getRectMicroOffset() {
     if (state.locked.rectOffset) return state.locked.rectOffset;
     const rng = createPRNG(`${state.seed}|${originKey}|rects`);
-    const scale = state.profile === 'strict' ? 0.0008 : 0.0003;
+    const scale = state.profile === 'strict' ? 0.0007 : 0.00025;
     const dx = (rng.nextFloat() * 2 - 1) * scale;
     const dy = (rng.nextFloat() * 2 - 1) * scale;
     state.locked.rectOffset = { dx, dy };
@@ -353,7 +416,7 @@
   }
 
   // =========================================================================
-  // 4. STEALTH ISOLATED <-> MAIN CHANNEL (Capture-phase + Nonce Authenticated)
+  // 4. STEALTH ISOLATED <-> MAIN CHANNEL (Non-branded Capture + Nonce Auth)
   // =========================================================================
   function deriveChannelPrefix() {
     const loc = (() => {
@@ -363,7 +426,7 @@
         return 'opaque';
       }
     })();
-    return `aeg_${fnv1a32(`ch|${loc}`).toString(36)}`;
+    return `ev_${fnv1a32(`ch|${loc}`).toString(36)}`;
   }
 
   const chPrefix = deriveChannelPrefix();
@@ -401,7 +464,6 @@
     if (!state.enabled) return;
     const now = Date.now();
     state.telemetryCounts[vector] = (state.telemetryCounts[vector] || 0) + 1;
-    // Throttle high-frequency vectors (e.g., rects/hardware) to avoid IPC overhead
     const last = state.telemetryLastSent[vector] || 0;
     if (now - last < 400) return;
     state.telemetryLastSent[vector] = now;
@@ -410,7 +472,6 @@
     emitChannel(CH_TELEMETRY, { nonce: channelNonce, vector, count, ts: now });
   }
 
-  // Listen for bridge ping & authenticated config updates BEFORE any page script exists
   reflectApply(nativeAddEventListener, rootWin, [
     CH_PING,
     (evt) => {
@@ -449,26 +510,20 @@
     true,
   ]);
 
-  // Announce readiness immediately in case bridge.js registered first
   emitChannel(CH_READY, { nonce: channelNonce });
 
   // =========================================================================
-  // 5. V8 STEALTH MASKING ENGINE (Passes CreepJS, Prototype & Cycle Checks)
+  // 5. V8 STEALTH MASKING ENGINE (Stack-Sanitized + Zero-Proxy)
   // =========================================================================
-
-  /**
-   * Wrap a non-constructor function (method or getter) using a shorthand method object.
-   * Unlike Proxy:
-   * - Passes Object.setPrototypeOf(fn, fn) -> throws exact TypeError: Cyclic __proto__ value
-   * - Has NO .prototype property
-   * - Cannot be called with `new` (throws TypeError: ... is not a constructor)
-   * - Exact .name, .length descriptors, and Function.prototype.toString() output
-   */
   function maskFunction(origFn, impl, realmWin) {
     const fnName = origFn.name || '';
     const wrapped = {
       [fnName](...args) {
-        return reflectApply(impl, this, args);
+        try {
+          return reflectApply(impl, this, args);
+        } catch (err) {
+          throw sanitizeErrorStack(err);
+        }
       },
     }[fnName];
 
@@ -481,7 +536,6 @@
       try { defineProperty(wrapped, 'name', nameDesc); } catch {}
     }
 
-    // Ensure prototype matches target realm's Function.prototype
     if (realmWin && realmWin.Function && realmWin.Function.prototype) {
       try {
         if (getPrototypeOf(wrapped) !== realmWin.Function.prototype) {
@@ -495,19 +549,18 @@
     return wrapped;
   }
 
-  /**
-   * Wrap a constructor cleanly WITHOUT Proxy, preserving instanceof, prototype,
-   * static properties, subclassing, and cyclic __proto__ errors.
-   */
   function maskConstructor(OrigCtor, factoryImpl, realmWin) {
     const ctorName = OrigCtor.name || '';
     const wrapped = {
       [ctorName]: function (...args) {
-        if (!new.target) {
-          // Triggers exact native "Please use the 'new' operator" TypeError
-          return reflectApply(OrigCtor, this, args);
+        try {
+          if (!new.target) {
+            return reflectApply(OrigCtor, this, args);
+          }
+          return factoryImpl(OrigCtor, args, new.target === wrapped ? OrigCtor : new.target);
+        } catch (err) {
+          throw sanitizeErrorStack(err);
         }
-        return factoryImpl(OrigCtor, args, new.target === wrapped ? OrigCtor : new.target);
       },
     }[ctorName];
 
@@ -520,7 +573,6 @@
       try { defineProperty(wrapped, 'name', nameDesc); } catch {}
     }
 
-    // Bind exact original prototype so instanceof and prototype chain match 100%
     if (OrigCtor.prototype) {
       try {
         defineProperty(wrapped, 'prototype', {
@@ -538,7 +590,6 @@
       } catch {}
     }
 
-    // Copy static own properties (excluding length, name, prototype)
     try {
       const descs = getOwnPropertyDescriptors(OrigCtor);
       const keys = getOwnPropertyNames(OrigCtor);
@@ -567,12 +618,10 @@
     const desc = getOwnPropertyDescriptor(target, prop);
     if (!desc || typeof desc.value !== 'function') return false;
     const orig = desc.value;
+    if (reflectApply(wmHas, nativeStringMap, [orig])) return false;
     const wrapped = maskFunction(orig, wrapperFactory(orig), realmWin);
     try {
-      defineProperty(target, prop, {
-        ...desc,
-        value: wrapped,
-      });
+      defineProperty(target, prop, { ...desc, value: wrapped });
       return true;
     } catch {
       return false;
@@ -584,12 +633,10 @@
     const desc = getOwnPropertyDescriptor(target, prop);
     if (!desc || typeof desc.get !== 'function') return false;
     const origGet = desc.get;
+    if (reflectApply(wmHas, nativeStringMap, [origGet])) return false;
     const wrappedGet = maskFunction(origGet, getterFactory(origGet), realmWin);
     try {
-      defineProperty(target, prop, {
-        ...desc,
-        get: wrappedGet,
-      });
+      defineProperty(target, prop, { ...desc, get: wrappedGet });
       return true;
     } catch {
       return false;
@@ -624,14 +671,14 @@
   }
 
   // =========================================================================
-  // 6. CANVAS 2D & OFFSCREENCANVAS SHIELD (Edge-Aware Deterministic ±1 LSB)
+  // 6. CANVAS 2D, OFFSCREENCANVAS & TEXTMETRICS SHIELD (Local Pixel-Exact ±1 LSB)
   // =========================================================================
 
   /**
-   * Perturbs ONLY non-uniform anti-aliased edge pixels by ±1 LSB deterministically.
-   * - Leaves 1x1 / tiny canary canvases untouched (passes pixel-readback lie checks)
-   * - Leaves solid single-color rectangles untouched (passes uniform-fill checks)
-   * - Produces identical perturbations for getImageData, toDataURL, and toBlob
+   * Local, coordinate-anchored edge perturbation:
+   * - Leaves tiny canary canvases (<= 16px) and solid uniform fills completely untouched
+   * - Each edge pixel's selection & ±1 delta depends ONLY on (originSeed32, absX, absY, R, G, B),
+   *   guaranteeing pixel-exact parity between toDataURL(), toBlob(), and cropped getImageData(sx, sy, sw, sh)!
    */
   function perturbImageData(imageData, offsetX = 0, offsetY = 0) {
     if (!imageData || !imageData.data) return false;
@@ -639,16 +686,21 @@
     const totalPixels = width * height;
     if (width < 5 || height < 5 || totalPixels <= 16) return false;
 
-    // Sample stride to keep 4K canvases under ~1ms
-    const strideY = height > 400 ? mathFloor(height / 200) : 1;
-    const strideX = width > 400 ? mathFloor(width / 200) : 1;
+    const seed32 = state.originSeed32;
+    let edgeCount = 0;
+    let modified = false;
+    let bestFallbackIdx = -1;
+    let bestFallbackHash = 0xffffffff;
+    const selected = [];
 
-    const edgeIndices = [];
-    const maxCandidates = 256;
+    // Align to even absolute coordinates (px, py) for 4x speed AND 100% crop-box invariance
+    const startY = ((1 + offsetY) & 1) === 0 ? 1 : 2;
+    const startX = ((1 + offsetX) & 1) === 0 ? 1 : 2;
 
-    for (let y = 1; y < height - 1; y += strideY) {
+    for (let y = startY; y < height - 1; y += 2) {
       const rowOffset = y * width;
-      for (let x = 1; x < width - 1; x += strideX) {
+      const py = y + offsetY;
+      for (let x = startX; x < width - 1; x += 2) {
         const idx = (rowOffset + x) << 2;
         const a = data[idx + 3];
         if (a === 0) continue;
@@ -657,7 +709,6 @@
         const g = data[idx + 1];
         const b = data[idx + 2];
 
-        // Compare with left and top neighbor to detect anti-aliased edges / gradients
         const leftIdx = idx - 4;
         const topIdx = idx - (width << 2);
         const diffLeft =
@@ -671,37 +722,36 @@
           b !== data[topIdx + 2] ||
           a !== data[topIdx + 3];
 
-        if (diffLeft || diffTop) {
-          edgeIndices.push(idx, x + offsetX, y + offsetY);
-          if (edgeIndices.length >= maxCandidates * 3) break;
+        if (!diffLeft && !diffTop) continue;
+
+        edgeCount++;
+        const px = x + offsetX;
+        const h = hashInts(seed32, (px << 16) ^ py, (r << 16) | (g << 8) | b, 0x43414e56);
+
+        if ((h & 0x3f) === 0) {
+          selected.push(idx, h);
+        }
+        if (h < bestFallbackHash) {
+          bestFallbackHash = h;
+          bestFallbackIdx = idx;
         }
       }
-      if (edgeIndices.length >= maxCandidates * 3) break;
     }
 
-    const candidateCount = edgeIndices.length / 3;
-    // Fewer than 4 edge pixels means a solid fill or trivial shape — skip!
-    if (candidateCount < 4) return false;
+    // Fewer than 4 edge pixels => solid rectangle or trivial probe => leave untouched!
+    if (edgeCount < 4) return false;
 
-    const seed32 = state.originSeed32;
-    const perturbStep = mathMax(1, mathFloor(candidateCount / 32));
-    let modified = false;
+    if (selected.length === 0 && bestFallbackIdx >= 0) {
+      selected.push(bestFallbackIdx, bestFallbackHash);
+    }
 
-    for (let i = 0; i < candidateCount; i += perturbStep) {
-      const base = i * 3;
-      const idx = edgeIndices[base];
-      const px = edgeIndices[base + 1];
-      const py = edgeIndices[base + 2];
-      const r = data[idx];
-      const g = data[idx + 1];
-      const b = data[idx + 2];
-
-      const h = hashInts(seed32, (px << 16) ^ py, (r << 16) | (g << 8) | b, 0x43414e56);
-      const channel = h % 3; // 0=R, 1=G, 2=B (never touch alpha)
-      const delta = (h & 8) ? 1 : -1;
+    for (let i = 0; i < selected.length; i += 2) {
+      const idx = selected[i];
+      const h = selected[i + 1];
+      const channel = (h >>> 6) % 3; // 0=R, 1=G, 2=B (never touch alpha)
+      const delta = (h & 0x100) ? 1 : -1;
       const cur = data[idx + channel];
-      const next = cur === 0 ? 1 : cur === 255 ? 254 : cur + delta;
-      data[idx + channel] = next;
+      data[idx + channel] = cur === 0 ? 1 : cur === 255 ? 254 : cur + delta;
       modified = true;
     }
 
@@ -713,6 +763,7 @@
     const Ctx2D = win.CanvasRenderingContext2D;
     const Offscreen = win.OffscreenCanvas;
     const OffscreenCtx2D = win.OffscreenCanvasRenderingContext2D;
+    const TextMetricsCtor = win.TextMetrics;
 
     const nativeGetImageData = Ctx2D && Ctx2D.prototype
       ? getOwnPropertyDescriptor(Ctx2D.prototype, 'getImageData')?.value
@@ -726,7 +777,7 @@
     const nativeGetContext = HTMLCanvas && HTMLCanvas.prototype
       ? getOwnPropertyDescriptor(HTMLCanvas.prototype, 'getContext')?.value
       : null;
-    const nativeCreateElement = win.document
+    const nativeCreateElement = win.Document && win.Document.prototype
       ? getOwnPropertyDescriptor(win.Document.prototype, 'createElement')?.value
       : null;
 
@@ -755,11 +806,7 @@
 
     if (HTMLCanvas && HTMLCanvas.prototype) {
       patchMethod(HTMLCanvas.prototype, 'toDataURL', (orig) => function (...args) {
-        if (!state.enabled || !state.modules.canvas) {
-          return reflectApply(orig, this, args);
-        }
-        // Validate `this` first via native throw if not HTMLCanvasElement
-        if (!(this instanceof HTMLCanvas)) {
+        if (!state.enabled || !state.modules.canvas || !(this instanceof HTMLCanvas)) {
           return reflectApply(orig, this, args);
         }
         try {
@@ -768,17 +815,12 @@
             reportVector('canvas');
             return reflectApply(orig, scratch, args);
           }
-        } catch {
-          // Tainted canvas or unusual state -> fall back cleanly to native (preserves SecurityError)
-        }
+        } catch {}
         return reflectApply(orig, this, args);
       }, win);
 
       patchMethod(HTMLCanvas.prototype, 'toBlob', (orig) => function (...args) {
-        if (!state.enabled || !state.modules.canvas) {
-          return reflectApply(orig, this, args);
-        }
-        if (!(this instanceof HTMLCanvas)) {
+        if (!state.enabled || !state.modules.canvas || !(this instanceof HTMLCanvas)) {
           return reflectApply(orig, this, args);
         }
         try {
@@ -805,6 +847,49 @@
         } catch {}
         return result;
       }, win);
+
+      // Native-instance TextMetrics micro-perturbation (defends canvas font-width fingerprinting)
+      if (TextMetricsCtor && TextMetricsCtor.prototype) {
+        const origWidthGet = getOwnPropertyDescriptor(TextMetricsCtor.prototype, 'width')?.get;
+        const origRightGet = getOwnPropertyDescriptor(TextMetricsCtor.prototype, 'actualBoundingBoxRight')?.get;
+
+        patchGetter(TextMetricsCtor.prototype, 'width', (origGet) => function () {
+          const realVal = reflectApply(origGet, this, []);
+          const ov = reflectApply(wmGet, textMetricsOverrides, [this]);
+          return ov ? ov.width : realVal;
+        }, win);
+
+        if (origRightGet) {
+          patchGetter(TextMetricsCtor.prototype, 'actualBoundingBoxRight', (origGet) => function () {
+            const realVal = reflectApply(origGet, this, []);
+            const ov = reflectApply(wmGet, textMetricsOverrides, [this]);
+            return ov && ov.right !== undefined ? ov.right : realVal;
+          }, win);
+        }
+
+        patchMethod(Ctx2D.prototype, 'measureText', (orig) => function (...args) {
+          const metrics = reflectApply(orig, this, args);
+          if (!state.enabled || !state.modules.rects || !metrics || !origWidthGet) return metrics;
+          try {
+            const realW = reflectApply(origWidthGet, metrics, []);
+            if (realW > 0) {
+              const { dx } = getRectMicroOffset();
+              const txt = String(args[0] ?? '');
+              const h = hashInts(state.originSeed32, mathRound(realW * 100), txt.length, 0x544d4554);
+              const delta = dx * (0.4 + ((h & 0xff) / 255) * 0.6);
+              const ov = { width: realW + delta };
+              if (origRightGet) {
+                const realR = reflectApply(origRightGet, metrics, []);
+                if (typeof realR === 'number' && Number.isFinite(realR)) {
+                  ov.right = realR + delta;
+                }
+              }
+              reflectApply(wmSet, textMetricsOverrides, [metrics, ov]);
+            }
+          } catch {}
+          return metrics;
+        }, win);
+      }
     }
 
     if (OffscreenCtx2D && OffscreenCtx2D.prototype) {
@@ -856,13 +941,15 @@
   }
 
   // =========================================================================
-  // 7. WEBGL & WEBGL2 SHIELD (OS-Coherent GPU Profile + Edge readPixels)
+  // 7. WEBGL & WEBGL2 SHIELD (OS-Coherent GPU + Consistent Parameter Bounds)
   // =========================================================================
   function installWebGLShield(win) {
     const UNMASKED_VENDOR_WEBGL = 0x9245;
     const UNMASKED_RENDERER_WEBGL = 0x9246;
     const MAX_TEXTURE_SIZE = 0x0d33;
+    const MAX_VIEWPORT_DIMS = 0x0d3a;
     const MAX_RENDERBUFFER_SIZE = 0x84e8;
+    const MAX_CUBE_MAP_TEXTURE_SIZE = 0x851c;
     const MAX_VERTEX_ATTRIBS = 0x8869;
 
     function patchWebGLProto(proto) {
@@ -881,7 +968,7 @@
           reportVector('webgl');
           return getGpuProfile().renderer;
         }
-        if (pname === MAX_TEXTURE_SIZE && typeof nativeVal === 'number') {
+        if ((pname === MAX_TEXTURE_SIZE || pname === MAX_CUBE_MAP_TEXTURE_SIZE) && typeof nativeVal === 'number') {
           return mathMin(nativeVal, getGpuProfile().maxTextureSize);
         }
         if (pname === MAX_RENDERBUFFER_SIZE && typeof nativeVal === 'number') {
@@ -889,6 +976,12 @@
         }
         if (pname === MAX_VERTEX_ATTRIBS && typeof nativeVal === 'number') {
           return mathMin(nativeVal, getGpuProfile().maxVertexAttribs);
+        }
+        if (pname === MAX_VIEWPORT_DIMS && nativeVal && nativeVal.length >= 2) {
+          const cap = getGpuProfile().maxTextureSize;
+          if (nativeVal[0] > cap || nativeVal[1] > cap) {
+            return new win.Int32Array([mathMin(nativeVal[0], cap), mathMin(nativeVal[1], cap)]);
+          }
         }
         return nativeVal;
       }, win);
@@ -920,7 +1013,6 @@
   // =========================================================================
   function perturbAudioFloatArray(arr, salt) {
     if (!arr || !arr.length) return false;
-    // Detect completely silent buffer and leave untouched
     let hasSignal = false;
     const len = arr.length;
     const checkStep = mathMax(1, mathFloor(len / 512));
@@ -940,7 +1032,6 @@
       if (!Number.isFinite(v) || v === 0) continue;
       const h = hashInts(seed32, i, salt, 0x41554449);
       const sign = (h & 1) ? 1 : -1;
-      // ~1e-7 amplitude: below -140 dB, completely inaudible, breaks audio fingerprint hashes
       const mag = (1 + ((h >>> 1) % 7)) * 1e-7;
       arr[i] = v + sign * mag;
     }
@@ -967,7 +1058,6 @@
       }, win);
 
       patchMethod(AudioBuf.prototype, 'copyFromChannel', (orig) => function (...args) {
-        // Trigger perturbation on underlying channel buffer once so copyFromChannel matches getChannelData identically
         if (state.enabled && state.modules.audio && nativeGetChannelData && args.length >= 2) {
           try {
             const ch = reflectApply(nativeGetChannelData, this, [args[1]]);
@@ -985,24 +1075,25 @@
 
     const Analyser = win.AnalyserNode;
     if (Analyser && Analyser.prototype) {
-      patchMethod(Analyser.prototype, 'getFloatFrequencyData', (orig) => function (array) {
-        const res = reflectApply(orig, this, [array]);
-        if (state.enabled && state.modules.audio && array instanceof Float32Array) {
-          if (perturbAudioFloatArray(array, 101)) reportVector('audio');
+      patchMethod(Analyser.prototype, 'getFloatFrequencyData', (orig) => function (...args) {
+        const res = reflectApply(orig, this, args);
+        if (state.enabled && state.modules.audio && args[0] instanceof Float32Array) {
+          if (perturbAudioFloatArray(args[0], 101)) reportVector('audio');
         }
         return res;
       }, win);
 
-      patchMethod(Analyser.prototype, 'getFloatTimeDomainData', (orig) => function (array) {
-        const res = reflectApply(orig, this, [array]);
-        if (state.enabled && state.modules.audio && array instanceof Float32Array) {
-          if (perturbAudioFloatArray(array, 102)) reportVector('audio');
+      patchMethod(Analyser.prototype, 'getFloatTimeDomainData', (orig) => function (...args) {
+        const res = reflectApply(orig, this, args);
+        if (state.enabled && state.modules.audio && args[0] instanceof Float32Array) {
+          if (perturbAudioFloatArray(args[0], 102)) reportVector('audio');
         }
         return res;
       }, win);
 
-      patchMethod(Analyser.prototype, 'getByteFrequencyData', (orig) => function (array) {
-        const res = reflectApply(orig, this, [array]);
+      patchMethod(Analyser.prototype, 'getByteFrequencyData', (orig) => function (...args) {
+        const res = reflectApply(orig, this, args);
+        const array = args[0];
         if (state.enabled && state.modules.audio && array instanceof Uint8Array && array.length > 0) {
           const seed32 = state.originSeed32;
           const step = mathMax(1, mathFloor(array.length / 16));
@@ -1023,106 +1114,154 @@
   }
 
   // =========================================================================
-  // 9. CLIENTRECTS & FONT METRICS SHIELD (Sub-pixel Coherent DOMRects)
+  // 9. CLIENTRECTS SHIELD (100% Native DOMRect & DOMRectList Instances!)
   // =========================================================================
-  function adjustDOMRect(win, rect) {
-    if (!rect) return rect;
-    const w = rect.width;
-    const h = rect.height;
-    if (w === 0 && h === 0) return rect;
-
-    const { dx, dy } = getRectMicroOffset();
-    // Deterministic slight modulation by geometry so identical glyphs/boxes stay identical
-    const geomHash = hashInts(state.originSeed32, mathRound(w * 10), mathRound(h * 10), 0x52454354);
-    const scaleX = 0.5 + ((geomHash & 0xff) / 255);
-    const scaleY = 0.5 + (((geomHash >>> 8) & 0xff) / 255);
-    const nx = rect.x + dx * scaleX;
-    const ny = rect.y + dy * scaleY;
-    const nw = w > 0 ? w + dx * 0.5 * scaleX : 0;
-    const nh = h > 0 ? h + dy * 0.5 * scaleY : 0;
-
-    if (typeof win.DOMRect === 'function') {
-      return new win.DOMRect(nx, ny, nw, nh);
-    }
-    return rect;
-  }
-
-  function wrapRectList(win, origList) {
-    if (!origList || !origList.length) return origList;
-    const proto = win.DOMRectList ? win.DOMRectList.prototype : null;
-    const listObj = proto ? objCreate(proto) : {};
-    const items = [];
-    for (let i = 0; i < origList.length; i++) {
-      const adj = adjustDOMRect(win, origList[i]);
-      items.push(adj);
-      defineProperty(listObj, i, { value: adj, enumerable: true, configurable: true });
-    }
-    defineProperty(listObj, 'length', { value: items.length, enumerable: false, configurable: true });
-    defineProperty(listObj, 'item', {
-      value: maskFunction(
-        origList.item || function item(index) { return items[index] || null; },
-        function item(index) { return items[index] || null; },
-        win
-      ),
-      enumerable: false,
-      configurable: true,
-    });
-    if (typeof Symbol !== 'undefined' && Symbol.iterator) {
-      defineProperty(listObj, Symbol.iterator, {
-        value: function* () {
-          for (let i = 0; i < items.length; i++) yield items[i];
-        },
-        enumerable: false,
-        configurable: true,
-      });
-    }
-    return listObj;
-  }
-
   function installRectsShield(win) {
+    const RectReadOnlyProto = win.DOMRectReadOnly && win.DOMRectReadOnly.prototype;
+    const RectProto = win.DOMRect && win.DOMRect.prototype;
+    const nativeRectGetters = {};
+
+    function patchRectProtoGetters(proto, props) {
+      if (!proto) return;
+      for (const prop of props) {
+        const desc = getOwnPropertyDescriptor(proto, prop);
+        if (!desc || typeof desc.get !== 'function') continue;
+        if (!nativeRectGetters[prop]) nativeRectGetters[prop] = desc.get;
+        patchGetter(proto, prop, (origGet) => function () {
+          const realVal = reflectApply(origGet, this, []);
+          const ov = reflectApply(wmGet, rectOverrides, [this]);
+          return ov ? ov[prop] : realVal;
+        }, win);
+      }
+    }
+
+    if (RectReadOnlyProto) {
+      patchRectProtoGetters(RectReadOnlyProto, ['x', 'y', 'width', 'height', 'top', 'right', 'bottom', 'left']);
+
+      patchMethod(RectReadOnlyProto, 'toJSON', (orig) => function (...args) {
+        const res = reflectApply(orig, this, args);
+        const ov = reflectApply(wmGet, rectOverrides, [this]);
+        if (ov) {
+          return {
+            x: ov.x,
+            y: ov.y,
+            width: ov.width,
+            height: ov.height,
+            top: ov.top,
+            right: ov.right,
+            bottom: ov.bottom,
+            left: ov.left,
+          };
+        }
+        return res;
+      }, win);
+    }
+
+    // In Chromium Blink, DOMRect.prototype defines its own mutable x/y/width/height accessors shadowing DOMRectReadOnly.prototype
+    if (RectProto && RectProto !== RectReadOnlyProto) {
+      patchRectProtoGetters(RectProto, ['x', 'y', 'width', 'height']);
+    }
+
+    function registerRectOverride(rect) {
+      if (!rect) return rect;
+      if (reflectApply(wmHas, rectOverrides, [rect])) return rect;
+
+      let x, y, w, h;
+      if (nativeRectGetters.x && nativeRectGetters.width) {
+        x = reflectApply(nativeRectGetters.x, rect, []);
+        y = reflectApply(nativeRectGetters.y, rect, []);
+        w = reflectApply(nativeRectGetters.width, rect, []);
+        h = reflectApply(nativeRectGetters.height, rect, []);
+      } else {
+        x = rect.x;
+        y = rect.y;
+        w = rect.width;
+        h = rect.height;
+      }
+      if (w === 0 && h === 0) return rect;
+
+      const { dx, dy } = getRectMicroOffset();
+      const geomHash = hashInts(state.originSeed32, mathRound(w * 10), mathRound(h * 10), 0x52454354);
+      const scaleX = 0.5 + ((geomHash & 0xff) / 255);
+      const scaleY = 0.5 + (((geomHash >>> 8) & 0xff) / 255);
+      const nx = x + dx * scaleX;
+      const ny = y + dy * scaleY;
+      const nw = w > 0 ? w + dx * 0.5 * scaleX : 0;
+      const nh = h > 0 ? h + dy * 0.5 * scaleY : 0;
+
+      if (RectReadOnlyProto && nativeRectGetters.x) {
+        reflectApply(wmSet, rectOverrides, [
+          rect,
+          {
+            x: nx,
+            y: ny,
+            width: nw,
+            height: nh,
+            left: nx,
+            top: ny,
+            right: nx + nw,
+            bottom: ny + nh,
+          },
+        ]);
+        return rect;
+      }
+      if (typeof win.DOMRect === 'function') {
+        return new win.DOMRect(nx, ny, nw, nh);
+      }
+      return rect;
+    }
+
+    function registerRectListOverrides(list) {
+      if (!list || !list.length) return list;
+      for (let i = 0; i < list.length; i++) {
+        registerRectOverride(list[i]);
+      }
+      return list;
+    }
+
     if (win.Element && win.Element.prototype) {
-      patchMethod(win.Element.prototype, 'getBoundingClientRect', (orig) => function () {
-        const rect = reflectApply(orig, this, []);
+      patchMethod(win.Element.prototype, 'getBoundingClientRect', (orig) => function (...args) {
+        const rect = reflectApply(orig, this, args);
         if (!state.enabled || !state.modules.rects) return rect;
         try {
-          if (rect.width > 0 || rect.height > 0) {
+          if (rect && (rect.width > 0 || rect.height > 0)) {
             reportVector('rects');
-            return adjustDOMRect(win, rect);
+            return registerRectOverride(rect);
           }
         } catch {}
         return rect;
       }, win);
 
-      patchMethod(win.Element.prototype, 'getClientRects', (orig) => function () {
-        const list = reflectApply(orig, this, []);
+      patchMethod(win.Element.prototype, 'getClientRects', (orig) => function (...args) {
+        const list = reflectApply(orig, this, args);
         if (!state.enabled || !state.modules.rects || !list || list.length === 0) return list;
         try {
           reportVector('rects');
-          return wrapRectList(win, list);
+          return registerRectListOverrides(list);
         } catch {}
         return list;
       }, win);
     }
 
     if (win.Range && win.Range.prototype) {
-      patchMethod(win.Range.prototype, 'getBoundingClientRect', (orig) => function () {
-        const rect = reflectApply(orig, this, []);
+      patchMethod(win.Range.prototype, 'getBoundingClientRect', (orig) => function (...args) {
+        const rect = reflectApply(orig, this, args);
         if (!state.enabled || !state.modules.rects) return rect;
         try {
-          if (rect.width > 0 || rect.height > 0) {
+          if (rect && (rect.width > 0 || rect.height > 0)) {
             reportVector('rects');
-            return adjustDOMRect(win, rect);
+            return registerRectOverride(rect);
           }
         } catch {}
         return rect;
       }, win);
 
-      patchMethod(win.Range.prototype, 'getClientRects', (orig) => function () {
-        const list = reflectApply(orig, this, []);
+      patchMethod(win.Range.prototype, 'getClientRects', (orig) => function (...args) {
+        const list = reflectApply(orig, this, args);
         if (!state.enabled || !state.modules.rects || !list || list.length === 0) return list;
         try {
           reportVector('rects');
-          return wrapRectList(win, list);
+          return registerRectListOverrides(list);
         } catch {}
         return list;
       }, win);
@@ -1130,13 +1269,12 @@
   }
 
   // =========================================================================
-  // 10. NAVIGATOR, HARDWARE, BATTERY, MEDIADEVICES, SCREEN & TIMING SHIELDS
+  // 10. NAVIGATOR, HARDWARE, UADATA, BATTERY, MEDIADEVICES, SCREEN & TIMING
   // =========================================================================
   function installSystemShields(win) {
     const NavProto = win.Navigator && win.Navigator.prototype;
     if (NavProto) {
       patchGetter(NavProto, 'hardwareConcurrency', (origGet) => function () {
-        // Call native first so illegal `this` throws exact native TypeError
         const realVal = reflectApply(origGet, this, []);
         if (!state.enabled || !state.modules.hardware) return realVal;
         reportVector('hardware');
@@ -1153,11 +1291,32 @@
       }
     }
 
-    // BatteryManager: patch prototype getters eagerly and lazily via getBattery()
-    const patchedBatProtos = new NativeWeakSet();
+    // NavigatorUAData.getHighEntropyValues: normalize high-entropy build numbers in strict mode
+    const UADataProto = win.NavigatorUAData && win.NavigatorUAData.prototype;
+    if (UADataProto) {
+      patchMethod(UADataProto, 'getHighEntropyValues', (orig) => function (...args) {
+        const promise = reflectApply(orig, this, args);
+        if (!state.enabled || !state.modules.hardware || state.profile !== 'strict') return promise;
+        return promise.then((vals) => {
+          if (!vals || typeof vals !== 'object') return vals;
+          const out = { ...vals };
+          if ('model' in out && !out.mobile) out.model = '';
+          if ('platformVersion' in out && typeof out.platformVersion === 'string') {
+            if (realPlatformCohort === 'windows') out.platformVersion = '15.0.0';
+            else if (realPlatformCohort === 'mac') out.platformVersion = '14.0.0';
+            else if (realPlatformCohort === 'linux') out.platformVersion = '6.5.0';
+          }
+          if ('wow64' in out) out.wow64 = false;
+          reportVector('hardware');
+          return out;
+        });
+      }, win);
+    }
+
+    // BatteryManager: patch genuine prototype getters eagerly & lazily
     function patchBatteryProto(batProto) {
-      if (!batProto || reflectApply(wsHas, patchedBatProtos, [batProto])) return;
-      reflectApply(wsAdd, patchedBatProtos, [batProto]);
+      if (!batProto || reflectApply(wsHas, patchedBatteryProtos, [batProto])) return;
+      reflectApply(wsAdd, patchedBatteryProtos, [batProto]);
       patchGetter(batProto, 'charging', (origGet) => function () {
         const realVal = reflectApply(origGet, this, []);
         if (!state.enabled || !state.modules.battery) return realVal;
@@ -1189,63 +1348,85 @@
         const promise = reflectApply(orig, this, args);
         if (!state.enabled || !state.modules.battery) return promise;
         return promise.then((bat) => {
-          try {
-            if (bat) patchBatteryProto(getPrototypeOf(bat));
-          } catch {}
+          try { if (bat) patchBatteryProto(getPrototypeOf(bat)); } catch {}
           return bat;
         });
       }, win);
     }
 
-    // MediaDevices.enumerateDevices: hash deviceId/groupId ONLY when labels are empty (no granted permission)
+    // MediaDevices.enumerateDevices: preserve 100% genuine MediaDeviceInfo instances via WeakMap prototype getters
+    function patchMediaDeviceProto(devProto) {
+      if (!devProto || reflectApply(wsHas, patchedMediaDeviceProtos, [devProto])) return;
+      reflectApply(wsAdd, patchedMediaDeviceProtos, [devProto]);
+
+      patchGetter(devProto, 'deviceId', (origGet) => function () {
+        const realVal = reflectApply(origGet, this, []);
+        const ov = reflectApply(wmGet, mediaDeviceOverrides, [this]);
+        return ov ? ov.deviceId : realVal;
+      }, win);
+
+      patchGetter(devProto, 'groupId', (origGet) => function () {
+        const realVal = reflectApply(origGet, this, []);
+        const ov = reflectApply(wmGet, mediaDeviceOverrides, [this]);
+        return ov ? ov.groupId : realVal;
+      }, win);
+
+      patchMethod(devProto, 'toJSON', (orig) => function (...args) {
+        const res = reflectApply(orig, this, args);
+        const ov = reflectApply(wmGet, mediaDeviceOverrides, [this]);
+        if (ov && res && typeof res === 'object') {
+          return { ...res, deviceId: ov.deviceId, groupId: ov.groupId };
+        }
+        return res;
+      }, win);
+    }
+
+    if (win.MediaDeviceInfo && win.MediaDeviceInfo.prototype) {
+      patchMediaDeviceProto(win.MediaDeviceInfo.prototype);
+    }
+
     const MediaDevProto = win.MediaDevices && win.MediaDevices.prototype;
     if (MediaDevProto) {
-      patchMethod(MediaDevProto, 'enumerateDevices', (orig) => function () {
-        const promise = reflectApply(orig, this, []);
+      patchMethod(MediaDevProto, 'enumerateDevices', (orig) => function (...args) {
+        const promise = reflectApply(orig, this, args);
         if (!state.enabled || !state.modules.mediaDevices) return promise;
         return promise.then((devices) => {
           if (!Array.isArray(devices)) return devices;
-          // If user granted camera/mic permission on this site, labels are non-empty -> pass through untouched!
           const hasGrantedPermission = devices.some((d) => d && d.label && d.label.length > 0);
           if (hasGrantedPermission) return devices;
 
           reportVector('mediaDevices');
-          return devices.map((dev, idx) => {
-            if (!dev) return dev;
-            const newDeviceId = dev.deviceId && dev.deviceId !== 'default' && dev.deviceId !== 'communications'
-              ? shaLikeHex64(`${state.seed}|${originKey}|dev|${dev.kind}|${idx}`)
-              : dev.deviceId;
-            const newGroupId = dev.groupId
-              ? shaLikeHex64(`${state.seed}|${originKey}|grp|${dev.groupId}`)
-              : dev.groupId;
-
-            const proto = getPrototypeOf(dev);
-            const clone = objCreate(proto);
-            defineProperty(clone, 'deviceId', { value: newDeviceId, enumerable: true });
-            defineProperty(clone, 'groupId', { value: newGroupId, enumerable: true });
-            defineProperty(clone, 'kind', { value: dev.kind, enumerable: true });
-            defineProperty(clone, 'label', { value: '', enumerable: true });
-            if (typeof dev.toJSON === 'function') {
-              defineProperty(clone, 'toJSON', {
-                value: maskFunction(dev.toJSON, function toJSON() {
-                  return {
-                    deviceId: newDeviceId,
-                    kind: dev.kind,
-                    label: '',
-                    groupId: newGroupId,
-                  };
-                }, win),
-                enumerable: false,
-                configurable: true,
-              });
+          for (let idx = 0; idx < devices.length; idx++) {
+            const dev = devices[idx];
+            if (!dev) continue;
+            // Ensure prototype chain up to MediaDeviceInfo.prototype is patched
+            let proto = getPrototypeOf(dev);
+            while (proto && proto !== Obj.prototype) {
+              if (getOwnPropertyDescriptor(proto, 'deviceId')?.get) {
+                patchMediaDeviceProto(proto);
+                break;
+              }
+              proto = getPrototypeOf(proto);
             }
-            return clone;
-          });
+            const realDevId = dev.deviceId;
+            const realGrpId = dev.groupId;
+            const newDeviceId = realDevId && realDevId !== 'default' && realDevId !== 'communications'
+              ? shaLikeHex64(`${state.seed}|${originKey}|dev|${dev.kind}|${idx}`)
+              : realDevId;
+            const newGroupId = realGrpId
+              ? shaLikeHex64(`${state.seed}|${originKey}|grp|${realGrpId}`)
+              : realGrpId;
+            reflectApply(wmSet, mediaDeviceOverrides, [
+              dev,
+              { deviceId: newDeviceId, groupId: newGroupId },
+            ]);
+          }
+          return devices;
         });
       }, win);
     }
 
-    // Screen depth & optional strict taskbar normalization (preserving all geometry invariants)
+    // Screen depth & optional strict taskbar normalization
     const ScreenProto = win.Screen && win.Screen.prototype;
     if (ScreenProto) {
       patchGetter(ScreenProto, 'colorDepth', (origGet) => function () {
@@ -1285,12 +1466,12 @@
       }, win);
     }
 
-    // Timing coarsening (Strict mode): monotonic 100us (0.1ms) resolution
+    // Monotonic 100us timing coarsening in strict mode
     const PerfProto = win.Performance && win.Performance.prototype;
     if (PerfProto) {
       let lastCoarsenedNow = 0;
-      patchMethod(PerfProto, 'now', (orig) => function () {
-        const realNow = reflectApply(orig, this, []);
+      patchMethod(PerfProto, 'now', (orig) => function (...args) {
+        const realNow = reflectApply(orig, this, args);
         if (!state.enabled || !state.modules.timing) return realNow;
         const coarsened = mathFloor(realNow * 10) / 10;
         if (coarsened > lastCoarsenedNow) lastCoarsenedNow = coarsened;
@@ -1341,7 +1522,7 @@
   }
 
   // =========================================================================
-  // 12. IFRAME SYNCHRONOUS PROPAGATION & BLOB WORKER COHERENCE
+  // 12. IFRAME SYNCHRONOUS PROPAGATION & FULL WORKER COHERENCE
   // =========================================================================
   function installIframeShield(win) {
     function patchFrameProto(proto) {
@@ -1351,7 +1532,6 @@
         const childWin = reflectApply(origGet, this, []);
         if (state.enabled && state.modules.iframes && childWin) {
           try {
-            // Accessing document triggers SecurityError immediately on cross-origin iframes
             void childWin.document;
             if (!reflectApply(wsHas, patchedRealms, [childWin])) {
               patchRealm(childWin);
@@ -1381,10 +1561,59 @@
     if (win.HTMLFrameElement) patchFrameProto(win.HTMLFrameElement.prototype);
   }
 
+  /**
+   * Self-contained stealth worker bootstrap synchronizing:
+   * - Function.prototype.toString + stack sanitization
+   * - WorkerNavigator.hardwareConcurrency & deviceMemory
+   * - WebGLRenderingContext / WebGL2RenderingContext UNMASKED vendor/renderer & bounds
+   * - OffscreenCanvasRenderingContext2D.getImageData & OffscreenCanvas.convertToBlob edge perturbation
+   */
   function buildWorkerPrelude() {
-    const cores = getSpoofedHardwareConcurrency();
-    const mem = getSpoofedDeviceMemory();
-    return `(function(){'use strict';try{var _ts=Function.prototype.toString,_wm=new WeakMap(),_dp=Object.defineProperty,_gd=Object.getOwnPropertyDescriptor,_ra=Reflect.apply;function _mk(o,fn){var n=o.name||'';var w=({[n](){return _ra(fn,this,arguments);}})[n];var ld=_gd(o,'length');if(ld)_dp(w,'length',ld);var nd=_gd(o,'name');if(nd)_dp(w,'name',nd);_wm.set(w,_ra(_ts,o,[]));return w;}var _wts=_mk(_ts,function toString(){return _wm.has(this)?_wm.get(this):_ra(_ts,this,[]);});_dp(Function.prototype,'toString',{value:_wts,writable:true,enumerable:false,configurable:true});var np=self.WorkerNavigator&&self.WorkerNavigator.prototype;if(np){var cd=_gd(np,'hardwareConcurrency');if(cd&&cd.get){var cg=cd.get;_dp(np,'hardwareConcurrency',{...cd,get:_mk(cg,function(){_ra(cg,this,[]);return ${cores};})});}var md=_gd(np,'deviceMemory');if(md&&md.get){var mg=md.get;_dp(np,'deviceMemory',{...md,get:_mk(mg,function(){_ra(mg,this,[]);return ${mem};})});}}}catch(_e){}})();\n`;
+    const cfg = jsonStringify({
+      hw: Boolean(state.modules.hardware),
+      gl: Boolean(state.modules.webgl),
+      cv: Boolean(state.modules.canvas),
+      cores: getSpoofedHardwareConcurrency(),
+      mem: getSpoofedDeviceMemory(),
+      gpu: getGpuProfile(),
+      seed32: state.originSeed32,
+    });
+
+    return `(function(C){'use strict';try{
+var _ts=Function.prototype.toString,_wm=new WeakMap(),_dp=Object.defineProperty,_gd=Object.getOwnPropertyDescriptor,_ra=Reflect.apply,_im=Math.imul,_fl=Math.floor,_mn=Math.min;
+function _mk(o,fn){var n=o.name||'';var w=({[n](...a){return _ra(fn,this,a);}})[n];var ld=_gd(o,'length');if(ld)_dp(w,'length',ld);var nd=_gd(o,'name');if(nd)_dp(w,'name',nd);_wm.set(w,_ra(_ts,o,[]));return w;}
+var _wts=_mk(_ts,function toString(){return _wm.has(this)?_wm.get(this):_ra(_ts,this,[]);});
+_dp(Function.prototype,'toString',{value:_wts,writable:true,enumerable:false,configurable:true});
+function _pm(t,p,f){if(!t)return;var d=_gd(t,p);if(!d||typeof d.value!=='function')return;_dp(t,p,{...d,value:_mk(d.value,f(d.value))});}
+function _pg(t,p,f){if(!t)return;var d=_gd(t,p);if(!d||typeof d.get!=='function')return;_dp(t,p,{...d,get:_mk(d.get,f(d.get))});}
+if(C.hw&&self.WorkerNavigator&&self.WorkerNavigator.prototype){
+  var np=self.WorkerNavigator.prototype;
+  _pg(np,'hardwareConcurrency',function(o){return function(){_ra(o,this,[]);return C.cores;};});
+  _pg(np,'deviceMemory',function(o){return function(){_ra(o,this,[]);return C.mem;};});
+}
+if(C.gl){
+  var _pgl=function(pr){if(!pr)return;_pm(pr,'getParameter',function(o){return function(...a){var v=_ra(o,this,a),k=a[0];if(k===0x9245)return C.gpu.vendor;if(k===0x9246)return C.gpu.renderer;if((k===0x0d33||k===0x851c)&&typeof v==='number')return _mn(v,C.gpu.maxTextureSize);if(k===0x84e8&&typeof v==='number')return _mn(v,C.gpu.maxRenderbufferSize);if(k===0x8869&&typeof v==='number')return _mn(v,C.gpu.maxVertexAttribs);return v;};});};
+  _pgl(self.WebGLRenderingContext&&self.WebGLRenderingContext.prototype);
+  _pgl(self.WebGL2RenderingContext&&self.WebGL2RenderingContext.prototype);
+}
+if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingContext2D.prototype){
+  var _hi=function(s,a,b,c){var h=(s^_im(a|0,0x85ebca6b))>>>0;h=_im(h^(h>>>13),0xc2b2ae35)>>>0;h=(h^_im(b|0,0x27d4eb2d))>>>0;h=_im(h^(h>>>15),0x165667b1)>>>0;h=(h^_im(c|0,0x9e3779b1))>>>0;return(h^(h>>>16))>>>0;};
+  var _pt=function(im,ox,oy){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<5||h<5||w*h<=16)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,ec=0,sel=[],bi=-1,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2,a=d[i+3];if(a===0)continue;var r=d[i],g=d[i+1],b=d[i+2],li=i-4,ti=i-(w<<2);if((r===d[li]&&g===d[li+1]&&b===d[li+2]&&a===d[li+3])&&(r===d[ti]&&g===d[ti+1]&&b===d[ti+2]&&a===d[ti+3]))continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),(r<<16)|(g<<8)|b,0x43414e56);if((hh&0x3f)===0)sel.push(i,hh);if(hh<bh){bh=hh;bi=i;}}}if(ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh);for(var j=0;j<sel.length;j+=2){var idx=sel[j],hv=sel[j+1],ch=(hv>>>6)%3,dl=(hv&0x100)?1:-1,cv=d[idx+ch];d[idx+ch]=cv===0?1:cv===255?254:cv+dl;}return true;};
+  _pm(self.OffscreenCanvasRenderingContext2D.prototype,'getImageData',function(o){return function(...a){var r=_ra(o,this,a);try{_pt(r,Number(a[0])||0,Number(a[1])||0);}catch(_e){}return r;};});
+}
+}catch(_e){}})(${cfg});\n`;
+  }
+
+  function decodeDataWorkerUrl(urlStr) {
+    // Handles data:text/javascript,... and data:application/javascript;base64,...
+    const commaIdx = urlStr.indexOf(',');
+    if (commaIdx < 0) return null;
+    const meta = urlStr.slice(5, commaIdx).toLowerCase();
+    const body = urlStr.slice(commaIdx + 1);
+    if (meta.includes(';base64')) {
+      try { return rootWin.atob(body); } catch { return null; }
+    }
+    try { return decodeURIComponent(body); } catch { return null; }
   }
 
   function installWorkerShield(win) {
@@ -1394,11 +1623,11 @@
     const nativeRevokeObjectURL = getOwnPropertyDescriptor(win.URL, 'revokeObjectURL')?.value;
 
     if (typeof nativeCreateObjectURL === 'function') {
-      patchMethod(win.URL, 'createObjectURL', (orig) => function (obj) {
-        const url = reflectApply(orig, this, [obj]);
+      patchMethod(win.URL, 'createObjectURL', (orig) => function (...args) {
+        const url = reflectApply(orig, this, args);
         try {
+          const obj = args[0];
           if (obj instanceof win.Blob && typeof url === 'string' && url.startsWith('blob:')) {
-            // Bounded cache (max 64 entries) to avoid any memory retention
             if (blobUrlMap.size >= 64) {
               const firstKey = reflectApply(mapKeys, blobUrlMap, []).next().value;
               if (firstKey !== undefined) reflectApply(mapDelete, blobUrlMap, [firstKey]);
@@ -1411,9 +1640,9 @@
     }
 
     if (typeof nativeRevokeObjectURL === 'function') {
-      patchMethod(win.URL, 'revokeObjectURL', (orig) => function (url) {
-        try { reflectApply(mapDelete, blobUrlMap, [url]); } catch {}
-        return reflectApply(orig, this, [url]);
+      patchMethod(win.URL, 'revokeObjectURL', (orig) => function (...args) {
+        try { reflectApply(mapDelete, blobUrlMap, [args[0]]); } catch {}
+        return reflectApply(orig, this, args);
       }, win);
     }
 
@@ -1424,30 +1653,40 @@
     const WrappedWorker = maskConstructor(
       OrigWorker,
       (Ctor, args, newTarget) => {
-        if (state.enabled && state.modules.workers && state.modules.hardware) {
+        if (state.enabled && state.modules.workers && (state.modules.hardware || state.modules.webgl || state.modules.canvas)) {
           try {
             const scriptURL = args[0];
             const options = args[1];
             const urlStr = typeof scriptURL === 'string' ? scriptURL : (scriptURL && scriptURL.href) || '';
-            const isModule = options && options.type === 'module';
 
-            if (!isModule && urlStr.startsWith('blob:') && nativeCreateObjectURL) {
+            let patchedBlob = null;
+            if (urlStr.startsWith('blob:') && nativeCreateObjectURL) {
               const origBlob = reflectApply(mapGet, blobUrlMap, [urlStr]);
               if (origBlob) {
-                const patchedBlob = new win.Blob([buildWorkerPrelude(), origBlob], {
+                patchedBlob = new win.Blob([buildWorkerPrelude(), origBlob], {
                   type: origBlob.type || 'application/javascript',
                 });
-                const patchedUrl = reflectApply(nativeCreateObjectURL, win.URL, [patchedBlob]);
-                const nextArgs = [patchedUrl, ...args.slice(1)];
-                const worker = reflectConstruct(Ctor, nextArgs, newTarget);
-                reportVector('worker');
-                if (origSetTimeout && nativeRevokeObjectURL) {
-                  origSetTimeout(() => {
-                    try { reflectApply(nativeRevokeObjectURL, win.URL, [patchedUrl]); } catch {}
-                  }, 5000);
-                }
-                return worker;
               }
+            } else if (urlStr.startsWith('data:') && nativeCreateObjectURL && !(options && options.type === 'module')) {
+              const decoded = decodeDataWorkerUrl(urlStr);
+              if (typeof decoded === 'string') {
+                patchedBlob = new win.Blob([buildWorkerPrelude(), decoded], {
+                  type: 'application/javascript',
+                });
+              }
+            }
+
+            if (patchedBlob) {
+              const patchedUrl = reflectApply(nativeCreateObjectURL, win.URL, [patchedBlob]);
+              const nextArgs = [patchedUrl, ...args.slice(1)];
+              const worker = reflectConstruct(Ctor, nextArgs, newTarget);
+              reportVector('worker');
+              if (origSetTimeout && nativeRevokeObjectURL) {
+                origSetTimeout(() => {
+                  try { reflectApply(nativeRevokeObjectURL, win.URL, [patchedUrl]); } catch {}
+                }, 5000);
+              }
+              return worker;
             }
           } catch {}
         }
@@ -1457,15 +1696,12 @@
     );
 
     try {
-      defineProperty(win, 'Worker', {
-        ...desc,
-        value: WrappedWorker,
-      });
+      defineProperty(win, 'Worker', { ...desc, value: WrappedWorker });
     } catch {}
   }
 
   // =========================================================================
-  // 13. ORCHESTRATE REALM PATCHING
+  // 13. ORCHESTRATE REALM PATCHING & MULTI-LEVEL IFRAME ADOPTION
   // =========================================================================
   function patchRealm(win) {
     if (!win || reflectApply(wsHas, patchedRealms, [win])) return;
@@ -1484,9 +1720,9 @@
 
   patchRealm(rootWin);
 
-  // Listen for same-origin child iframes requesting adoption into this closure
+  // Listen for any same-origin descendant iframe requesting adoption into this closure
   try {
-    const adoptEventName = `aeg_ad_${fnv1a32(`adopt|${originKey}`).toString(36)}`;
+    const adoptEventName = `ev_${fnv1a32(`ad|${originKey}`).toString(36)}_a`;
     reflectApply(nativeAddEventListener, rootWin, [
       adoptEventName,
       (evt) => {

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "AegisFP — Anti-Fingerprint Shield",
   "short_name": "AegisFP",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Protección anti-fingerprinting determinista e indetectable para Chrome (Canvas, WebGL, Audio, ClientRects, Hardware, WebRTC, iframes y Workers).",
   "minimum_chrome_version": "119",
   "icons": {

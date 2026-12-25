@@ -25,7 +25,7 @@
         return 'opaque';
       }
     })();
-    return `aeg_${fnv1a32(`ch|${loc}`).toString(36)}`;
+    return `ev_${fnv1a32(`ch|${loc}`).toString(36)}`;
   }
 
   const chPrefix = deriveChannelPrefix();
