@@ -41,6 +41,11 @@
           ['rectMutWidthGet', Object.getOwnPropertyDescriptor(DOMRect.prototype, 'width').get],
           ['hwGet', Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency').get],
           ['iframeCWGet', Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get],
+          ['appendChild', Node.prototype.appendChild],
+          ['insertBefore', Node.prototype.insertBefore],
+          ['elAppend', Element.prototype.append],
+          ['insertAdjacentElement', Element.prototype.insertAdjacentElement],
+          ['insertAdjacentHTML', Element.prototype.insertAdjacentHTML],
           ['tzOffset', Date.prototype.getTimezoneOffset],
         ];
 
@@ -77,6 +82,7 @@
             () => WebGLRenderingContext.prototype.getParameter.call({}),
             () => Element.prototype.getBoundingClientRect.call({}),
             () => Object.getOwnPropertyDescriptor(DOMRectReadOnly.prototype, 'width').get.call({}),
+            () => Node.prototype.appendChild.call({}),
             () => Function.prototype.toString.call({}),
             () => window.Worker('blob:test'),
           ];
@@ -368,7 +374,37 @@
           return sameHW && sameMem && cross1 && cross2;
         });
 
-        // 12. Worker constructor stealth + Classic Blob (HW + WebGL) + Module Blob + Data URL Worker coherence
+        // 11b. Sandboxed <iframe sandbox="allow-same-origin"> (NO allow-scripts!) accessed via window[index] without touching contentWindow
+        safe('sandboxedIframeWindowIndexStealth', () => {
+          function drawProbe(doc) {
+            const c = doc.createElement('canvas');
+            c.width = 240;
+            c.height = 60;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#f60';
+            ctx.fillRect(125, 1, 62, 20);
+            ctx.fillStyle = '#069';
+            ctx.font = '14pt Arial';
+            ctx.fillText('Sandboxed Frame Canvas Probe', 4, 24);
+            ctx.fillStyle = 'rgba(102, 204, 0, 0.7)';
+            ctx.fillText('Window Index Bypass Check 789', 4, 48);
+            return c.toDataURL();
+          }
+
+          const mainUrl = drawProbe(document);
+          const sb = document.createElement('iframe');
+          sb.setAttribute('sandbox', 'allow-same-origin');
+          document.body.appendChild(sb);
+          const sw = window[window.length - 1];
+          const swUrl = drawProbe(sw.document);
+          const swNative = /\[native code\]/.test(
+            window.Function.prototype.toString.call(sw.HTMLCanvasElement.prototype.toDataURL)
+          );
+          sb.remove();
+          return mainUrl === swUrl && swNative;
+        });
+
+        // 12. Worker constructor stealth + Classic Blob (HW + WebGL + OffscreenCanvas.convertToBlob) + Module Blob + Data URL Worker coherence
         safe('workerConstructorStealth', () => {
           const isNativeStr = /\[native code\]/.test(window.Worker.toString());
           const hasProto = window.Worker.prototype && window.Worker.prototype.constructor === window.Worker;
@@ -394,27 +430,46 @@
 
         try {
           const classicCode = `
-            let glVendor = null, glRenderer = null, glBeforeExt = 'unset';
-            try {
-              const oc = new OffscreenCanvas(32, 32);
-              const gl = oc.getContext('webgl');
-              if (gl) {
-                glBeforeExt = gl.getParameter(0x9245);
-                const ext = gl.getExtension('WEBGL_debug_renderer_info');
-                if (ext) {
-                  glVendor = gl.getParameter(ext.UNMASKED_VENDOR_WEBGL);
-                  glRenderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+            (async () => {
+              let glVendor = null, glRenderer = null, glBeforeExt = 'unset';
+              try {
+                const oc = new OffscreenCanvas(32, 32);
+                const gl = oc.getContext('webgl');
+                if (gl) {
+                  glBeforeExt = gl.getParameter(0x9245);
+                  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+                  if (ext) {
+                    glVendor = gl.getParameter(ext.UNMASKED_VENDOR_WEBGL);
+                    glRenderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+                  }
                 }
-              }
-            } catch {}
-            postMessage({
-              cores: navigator.hardwareConcurrency,
-              mem: navigator.deviceMemory,
-              glBeforeExt,
-              glVendor,
-              glRenderer,
-              ts: Function.prototype.toString.call(Object.getOwnPropertyDescriptor(WorkerNavigator.prototype, "hardwareConcurrency").get)
-            });
+              } catch {}
+              let blobBytes = null, blobTs = '';
+              try {
+                const oc2 = new OffscreenCanvas(240, 60);
+                const ctx = oc2.getContext('2d');
+                ctx.fillStyle = '#f60';
+                ctx.fillRect(125, 1, 62, 20);
+                ctx.fillStyle = '#069';
+                ctx.font = '14pt Arial';
+                ctx.fillText('Worker OffscreenCanvas Probe', 4, 24);
+                ctx.fillStyle = 'rgba(102, 204, 0, 0.7)';
+                ctx.fillText('ConvertToBlob Parity 321', 4, 48);
+                blobTs = Function.prototype.toString.call(OffscreenCanvas.prototype.convertToBlob);
+                const b = await oc2.convertToBlob();
+                blobBytes = Array.from(new Uint8Array(await b.arrayBuffer()));
+              } catch {}
+              postMessage({
+                cores: navigator.hardwareConcurrency,
+                mem: navigator.deviceMemory,
+                glBeforeExt,
+                glVendor,
+                glRenderer,
+                blobBytes,
+                blobTs,
+                ts: Function.prototype.toString.call(Object.getOwnPropertyDescriptor(WorkerNavigator.prototype, "hardwareConcurrency").get)
+              });
+            })();
           `;
           const classicUrl = URL.createObjectURL(new Blob([classicCode], { type: 'application/javascript' }));
           const classicRes = await runWorkerProbe(classicUrl);
@@ -449,8 +504,31 @@
             modRes.mem === navigator.deviceMemory &&
             dataRes.cores === navigator.hardwareConcurrency &&
             dataRes.mem === navigator.deviceMemory;
+
+          // Verify Worker OffscreenCanvas.convertToBlob() matches main-thread OffscreenCanvas.convertToBlob() byte-for-byte
+          const mainOc = new OffscreenCanvas(240, 60);
+          const mainOctx = mainOc.getContext('2d');
+          mainOctx.fillStyle = '#f60';
+          mainOctx.fillRect(125, 1, 62, 20);
+          mainOctx.fillStyle = '#069';
+          mainOctx.font = '14pt Arial';
+          mainOctx.fillText('Worker OffscreenCanvas Probe', 4, 24);
+          mainOctx.fillStyle = 'rgba(102, 204, 0, 0.7)';
+          mainOctx.fillText('ConvertToBlob Parity 321', 4, 48);
+          const mainBlob = await mainOc.convertToBlob();
+          const mainBytes = new Uint8Array(await mainBlob.arrayBuffer());
+
+          const workerBytes = classicRes.blobBytes || [];
+          const bytesMatch =
+            mainBytes.length > 100 &&
+            workerBytes.length === mainBytes.length &&
+            mainBytes.every((v, i) => v === workerBytes[i]);
+
+          results.checks.workerOffscreenCanvasBlobCoherence =
+            bytesMatch && /\[native code\]/.test(classicRes.blobTs || '');
         } catch (err) {
           results.checks.workerFullCoherence = false;
+          results.checks.workerOffscreenCanvasBlobCoherence = false;
           results.errors.push('worker: ' + err.message);
         }
 

@@ -762,7 +762,7 @@
    * - Hash & edge predicate depend strictly on upper 7 bits of alpha (a & 0xfe) + RGB + abs coords:
    *   ==> f(f(canvas)) === f(canvas) GUARANTEED (100% idempotent on toDataURL -> Image -> canvas2!)
    */
-  function perturbImageData(imageData, offsetX = 0, offsetY = 0) {
+  function perturbImageData(imageData, offsetX = 0, offsetY = 0, dirtyCoordsOut = null) {
     if (!imageData || !imageData.data) return false;
     const { width, height, data } = imageData;
     const totalPixels = width * height;
@@ -772,6 +772,8 @@
     let candidateCount = 0;
     let modified = false;
     let bestFallbackIdx = -1;
+    let bestFallbackX = 0;
+    let bestFallbackY = 0;
     let bestFallbackHash = 0xffffffff;
     const selected = [];
     const rowStride = width << 2;
@@ -785,11 +787,9 @@
       for (let x = startX; x < width - 1; x += 2) {
         const idx = (rowOffset + x) << 2;
         const a = data[idx + 3];
-        // Strictly semi-transparent anti-aliased edge band (never touch opaque 255 or near-empty 0..31)
         if (a < 32 || a > 244) continue;
 
         const a7 = a & 0xfe;
-        // Require alpha transition against a neighbor (skips uniform flat rgba(..., 0.7) rectangles!)
         const aLeft7 = data[idx - 1] & 0xfe;
         const aRight7 = data[idx + 7] & 0xfe;
         const aTop7 = data[idx - rowStride + 3] & 0xfe;
@@ -800,7 +800,6 @@
         const g = data[idx + 1];
         const b = data[idx + 2];
 
-        // Require BOTH parity alpha values (a7 and a7|1) to be premultiply-safe so f(f(x)) === f(x)
         const a0 = a7;
         const a1 = a7 | 1;
         if (
@@ -812,14 +811,16 @@
 
         candidateCount++;
         const px = x + offsetX;
-        const h = hashInts(seed32, (px << 16) ^ py, (r << 16) | (g << 8) | b ^ (a7 << 24), 0x414c5048);
+        const h = hashInts(seed32, (px << 16) ^ py, (((r << 16) | (g << 8) | b) ^ (a7 << 24)), 0x414c5048);
 
         if ((h & 0x0f) === 0) {
-          selected.push(idx, h);
+          selected.push(idx, h, x, y);
         }
         if (h < bestFallbackHash) {
           bestFallbackHash = h;
           bestFallbackIdx = idx;
+          bestFallbackX = x;
+          bestFallbackY = y;
         }
       }
     }
@@ -827,10 +828,10 @@
     if (candidateCount < 4) return false;
 
     if (selected.length === 0 && bestFallbackIdx >= 0) {
-      selected.push(bestFallbackIdx, bestFallbackHash);
+      selected.push(bestFallbackIdx, bestFallbackHash, bestFallbackX, bestFallbackY);
     }
 
-    for (let i = 0; i < selected.length; i += 2) {
+    for (let i = 0; i < selected.length; i += 4) {
       const idx = selected[i];
       const h = selected[i + 1];
       const targetBit = (h >>> 4) & 1;
@@ -839,6 +840,9 @@
       if (nextA !== curA) {
         data[idx + 3] = nextA;
         modified = true;
+        if (dirtyCoordsOut) {
+          dirtyCoordsOut.push(selected[i + 2], selected[i + 3]);
+        }
       }
     }
 
@@ -884,10 +888,14 @@
 
       reflectApply(nativeDrawImage, sctx, [sourceCanvas, 0, 0]);
       const imgData = reflectApply(nativeGetImageData, sctx, [0, 0, w, h]);
-      const changed = perturbImageData(imgData, 0, 0);
-      if (!changed) return null;
+      const dirtyCoords = [];
+      const changed = perturbImageData(imgData, 0, 0, dirtyCoords);
+      if (!changed || dirtyCoords.length === 0) return null;
 
-      reflectApply(nativePutImageData, sctx, [imgData, 0, 0]);
+      // Write ONLY the exact 1x1 flipped pixels so untouched low-alpha pixels never suffer Skia re-premultiplication
+      for (let i = 0; i < dirtyCoords.length; i += 2) {
+        reflectApply(nativePutImageData, sctx, [imgData, 0, 0, dirtyCoords[i], dirtyCoords[i + 1], 1, 1]);
+      }
       return scratch;
     }
 
@@ -978,6 +986,16 @@
       }
     }
 
+    const nativeOffscreenGetImg = OffscreenCtx2D && OffscreenCtx2D.prototype
+      ? getOwnPropertyDescriptor(OffscreenCtx2D.prototype, 'getImageData')?.value
+      : null;
+    const nativeOffscreenPutImg = OffscreenCtx2D && OffscreenCtx2D.prototype
+      ? getOwnPropertyDescriptor(OffscreenCtx2D.prototype, 'putImageData')?.value
+      : null;
+    const nativeOffscreenDrawImg = OffscreenCtx2D && OffscreenCtx2D.prototype
+      ? getOwnPropertyDescriptor(OffscreenCtx2D.prototype, 'drawImage')?.value
+      : null;
+
     if (OffscreenCtx2D && OffscreenCtx2D.prototype) {
       patchMethod(OffscreenCtx2D.prototype, 'getImageData', (orig) => function (...args) {
         const result = reflectApply(orig, this, args);
@@ -995,26 +1013,23 @@
 
     if (Offscreen && Offscreen.prototype) {
       const nativeOffscreenGetCtx = getOwnPropertyDescriptor(Offscreen.prototype, 'getContext')?.value;
-      const nativeOffscreenGetImg = OffscreenCtx2D && OffscreenCtx2D.prototype
-        ? getOwnPropertyDescriptor(OffscreenCtx2D.prototype, 'getImageData')?.value
-        : null;
-      const nativeOffscreenPutImg = OffscreenCtx2D && OffscreenCtx2D.prototype
-        ? getOwnPropertyDescriptor(OffscreenCtx2D.prototype, 'putImageData')?.value
-        : null;
 
       patchMethod(Offscreen.prototype, 'convertToBlob', (orig) => function (...args) {
         if (!state.enabled || !state.modules.canvas) {
           return reflectApply(orig, this, args);
         }
         try {
-          if (this instanceof Offscreen && this.width >= 5 && this.height >= 5 && nativeOffscreenGetCtx && nativeOffscreenGetImg && nativeOffscreenPutImg) {
+          if (this instanceof Offscreen && this.width >= 5 && this.height >= 5 && nativeOffscreenGetCtx && nativeOffscreenDrawImg && nativeOffscreenGetImg && nativeOffscreenPutImg) {
             const copy = new Offscreen(this.width, this.height);
             const cctx = reflectApply(nativeOffscreenGetCtx, copy, ['2d']);
             if (cctx) {
-              cctx.drawImage(this, 0, 0);
+              reflectApply(nativeOffscreenDrawImg, cctx, [this, 0, 0]);
               const imgData = reflectApply(nativeOffscreenGetImg, cctx, [0, 0, this.width, this.height]);
-              if (perturbImageData(imgData, 0, 0)) {
-                reflectApply(nativeOffscreenPutImg, cctx, [imgData, 0, 0]);
+              const dirtyCoords = [];
+              if (perturbImageData(imgData, 0, 0, dirtyCoords) && dirtyCoords.length > 0) {
+                for (let i = 0; i < dirtyCoords.length; i += 2) {
+                  reflectApply(nativeOffscreenPutImg, cctx, [imgData, 0, 0, dirtyCoords[i], dirtyCoords[i + 1], 1, 1]);
+                }
                 reportVector('canvas');
                 return reflectApply(orig, copy, args);
               }
@@ -1737,6 +1752,46 @@
   // 13. IFRAME SYNCHRONOUS PROPAGATION & FULL WORKER COHERENCE
   // =========================================================================
   function installIframeShield(win) {
+    const origIFrameCWGet = win.HTMLIFrameElement && win.HTMLIFrameElement.prototype
+      ? getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow')?.get
+      : null;
+    const origFrameCWGet = win.HTMLFrameElement && win.HTMLFrameElement.prototype
+      ? getOwnPropertyDescriptor(win.HTMLFrameElement.prototype, 'contentWindow')?.get
+      : null;
+
+    function adoptFrameElement(el) {
+      if (!state.enabled || !state.modules.iframes || !el) return;
+      try {
+        const tag = el.tagName;
+        if (tag === 'IFRAME' && origIFrameCWGet) {
+          const cw = reflectApply(origIFrameCWGet, el, []);
+          if (cw) {
+            void cw.document;
+            if (!reflectApply(wsHas, patchedRealms, [cw])) {
+              patchRealm(cw);
+              reportVector('iframe');
+            }
+          }
+          return;
+        }
+        if (tag === 'FRAME' && origFrameCWGet) {
+          const cw = reflectApply(origFrameCWGet, el, []);
+          if (cw) {
+            void cw.document;
+            if (!reflectApply(wsHas, patchedRealms, [cw])) {
+              patchRealm(cw);
+              reportVector('iframe');
+            }
+          }
+          return;
+        }
+        if (typeof el.querySelectorAll === 'function') {
+          const frames = el.querySelectorAll('iframe,frame');
+          for (let i = 0; i < frames.length; i++) adoptFrameElement(frames[i]);
+        }
+      } catch {}
+    }
+
     function patchFrameProto(proto) {
       if (!proto) return;
 
@@ -1771,6 +1826,69 @@
 
     if (win.HTMLIFrameElement) patchFrameProto(win.HTMLIFrameElement.prototype);
     if (win.HTMLFrameElement) patchFrameProto(win.HTMLFrameElement.prototype);
+
+    // Defeat <iframe sandbox="allow-same-origin"> (without allow-scripts) accessed via window[0] / window.frames[0]
+    if (win.Node && win.Node.prototype) {
+      patchMethod(win.Node.prototype, 'appendChild', (orig) => function (...args) {
+        const isFrag = Boolean(args[0] && args[0].nodeType === 11);
+        const res = reflectApply(orig, this, args);
+        if (isFrag) {
+          adoptFrameElement(this);
+        } else if (args[0] && typeof args[0] === 'object') {
+          adoptFrameElement(args[0]);
+        }
+        return res;
+      }, win);
+
+      patchMethod(win.Node.prototype, 'insertBefore', (orig) => function (...args) {
+        const isFrag = Boolean(args[0] && args[0].nodeType === 11);
+        const res = reflectApply(orig, this, args);
+        if (isFrag) {
+          adoptFrameElement(this);
+        } else if (args[0] && typeof args[0] === 'object') {
+          adoptFrameElement(args[0]);
+        }
+        return res;
+      }, win);
+    }
+
+    if (win.Element && win.Element.prototype) {
+      for (const method of ['append', 'prepend', 'after', 'before']) {
+        patchMethod(win.Element.prototype, method, (orig) => function (...args) {
+          let hasFrag = false;
+          for (let i = 0; i < args.length; i++) {
+            if (args[i] && args[i].nodeType === 11) {
+              hasFrag = true;
+              break;
+            }
+          }
+          const res = reflectApply(orig, this, args);
+          if (hasFrag) {
+            adoptFrameElement(method === 'after' || method === 'before' ? this.parentNode : this);
+          } else {
+            for (let i = 0; i < args.length; i++) {
+              if (args[i] && typeof args[i] === 'object') adoptFrameElement(args[i]);
+            }
+          }
+          return res;
+        }, win);
+      }
+
+      patchMethod(win.Element.prototype, 'insertAdjacentElement', (orig) => function (...args) {
+        const res = reflectApply(orig, this, args);
+        if (res && typeof res === 'object') adoptFrameElement(res);
+        return res;
+      }, win);
+
+      patchMethod(win.Element.prototype, 'insertAdjacentHTML', (orig) => function (...args) {
+        const res = reflectApply(orig, this, args);
+        if (typeof args[1] === 'string' && /<i?frame\b/i.test(args[1])) {
+          const pos = String(args[0] || '').toLowerCase();
+          adoptFrameElement(pos === 'beforebegin' || pos === 'afterend' ? this.parentNode : this);
+        }
+        return res;
+      }, win);
+    }
   }
 
   function buildWorkerPrelude() {
@@ -1788,7 +1906,7 @@
     });
 
     return `(function(C){'use strict';try{
-var _ts=Function.prototype.toString,_wm=new WeakMap(),_dp=Object.defineProperty,_gd=Object.getOwnPropertyDescriptor,_ra=Reflect.apply,_im=Math.imul,_ab=Math.abs,_mn=Math.min,_fr=Object.freeze;
+var _ts=Function.prototype.toString,_wm=new WeakMap(),_dp=Object.defineProperty,_gd=Object.getOwnPropertyDescriptor,_ra=Reflect.apply,_im=Math.imul,_mn=Math.min,_fr=Object.freeze;
 function _mk(o,fn){var n=o.name||'';var w=({[n](...a){return _ra(fn,this,a);}})[n];var ld=_gd(o,'length');if(ld)_dp(w,'length',ld);var nd=_gd(o,'name');if(nd)_dp(w,'name',nd);_wm.set(w,_ra(_ts,o,[]));return w;}
 var _wts=_mk(_ts,function toString(){return _wm.has(this)?_wm.get(this):_ra(_ts,this,[]);});
 _dp(Function.prototype,'toString',{value:_wts,writable:true,enumerable:false,configurable:true});
@@ -1811,8 +1929,14 @@ if(C.gl){
 if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingContext2D.prototype){
   var _hi=function(s,a,b,c){var h=(s^_im(a|0,0x85ebca6b))>>>0;h=_im(h^(h>>>13),0xc2b2ae35)>>>0;h=(h^_im(b|0,0x27d4eb2d))>>>0;h=_im(h^(h>>>15),0x165667b1)>>>0;h=(h^_im(c|0,0x9e3779b1))>>>0;return(h^(h>>>16))>>>0;};
   var _ps=function(ch,a){if(ch===0||ch===255)return true;var p1=Math.floor((ch*a+127)/255),u1=Math.floor((p1*255+(a>>1))/a),p2=Math.round((ch*a)/255),u2=Math.round((p2*255)/a);return u1===ch&&u2===ch&&p1===p2;};
-  var _pt=function(im,ox,oy){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<5||h<5||w*h<=16)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,rs=w<<2,ec=0,sel=[],bi=-1,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2,a=d[i+3];if(a<32||a>244)continue;var a7=a&0xfe;if((d[i-1]&0xfe)===a7&&(d[i+7]&0xfe)===a7&&(d[i-rs+3]&0xfe)===a7&&(d[i+rs+3]&0xfe)===a7)continue;var r=d[i],g=d[i+1],b=d[i+2],a1=a7|1;if(!_ps(r,a7)||!_ps(g,a7)||!_ps(b,a7)||!_ps(r,a1)||!_ps(g,a1)||!_ps(b,a1))continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),((r<<16)|(g<<8)|b)^(a7<<24),0x414c5048);if((hh&0x0f)===0)sel.push(i,hh);if(hh<bh){bh=hh;bi=i;}}}if(ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh);for(var j=0;j<sel.length;j+=2){var idx=sel[j],hv=sel[j+1],tb=(hv>>>4)&1;d[idx+3]=(d[idx+3]&0xfe)|tb;}return true;};
+  var _pt=function(im,ox,oy,dc){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<5||h<5||w*h<=16)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,rs=w<<2,ec=0,sel=[],bi=-1,bx=0,by=0,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2,a=d[i+3];if(a<32||a>244)continue;var a7=a&0xfe;if((d[i-1]&0xfe)===a7&&(d[i+7]&0xfe)===a7&&(d[i-rs+3]&0xfe)===a7&&(d[i+rs+3]&0xfe)===a7)continue;var r=d[i],g=d[i+1],b=d[i+2],a1=a7|1;if(!_ps(r,a7)||!_ps(g,a7)||!_ps(b,a7)||!_ps(r,a1)||!_ps(g,a1)||!_ps(b,a1))continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),(((r<<16)|(g<<8)|b)^(a7<<24)),0x414c5048);if((hh&0x0f)===0)sel.push(i,hh,x,y);if(hh<bh){bh=hh;bi=i;bx=x;by=y;}}}if(ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh,bx,by);for(var j=0;j<sel.length;j+=4){var idx=sel[j],hv=sel[j+1],tb=(hv>>>4)&1,ca=d[idx+3],na=(ca&0xfe)|tb;if(na!==ca){d[idx+3]=na;if(dc)dc.push(sel[j+2],sel[j+3]);}}return true;};
+  var _ngi=_gd(self.OffscreenCanvasRenderingContext2D.prototype,'getImageData')?.value;
+  var _npi=_gd(self.OffscreenCanvasRenderingContext2D.prototype,'putImageData')?.value;
   _pm(self.OffscreenCanvasRenderingContext2D.prototype,'getImageData',function(o){return function(...a){var r=_ra(o,this,a);try{_pt(r,Number(a[0])||0,Number(a[1])||0);}catch(_e){}return r;};});
+  if(self.OffscreenCanvas&&self.OffscreenCanvas.prototype&&_ngi&&_npi){
+    var _ngc=_gd(self.OffscreenCanvas.prototype,'getContext')?.value;
+    _pm(self.OffscreenCanvas.prototype,'convertToBlob',function(o){return function(...a){try{if(this instanceof self.OffscreenCanvas&&this.width>=5&&this.height>=5&&_ngc){var cp=new self.OffscreenCanvas(this.width,this.height),cc=_ra(_ngc,cp,['2d']);if(cc){cc.drawImage(this,0,0);var im=_ra(_ngi,cc,[0,0,this.width,this.height]),dc=[];if(_pt(im,0,0,dc)&&dc.length>0){for(var k=0;k<dc.length;k+=2)_ra(_npi,cc,[im,0,0,dc[k],dc[k+1],1,1]);return _ra(o,cp,a);}}}}catch(_e){}return _ra(o,this,a);};});
+  }
 }
 }catch(_e){}})(${cfg});\n`;
   }
