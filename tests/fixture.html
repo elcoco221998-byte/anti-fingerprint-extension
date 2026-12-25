@@ -187,6 +187,54 @@
           return u1 === u2 && u1.startsWith('data:image/png;base64,') && parityOk;
         });
 
+        // 4b. Bit-exact Canvas Idempotency: toDataURL -> Image -> canvas2.toDataURL() MUST equal url1 AND match getImageData!
+        try {
+          const c1 = document.createElement('canvas');
+          c1.width = 220;
+          c1.height = 60;
+          const ctx1 = c1.getContext('2d');
+          const g = ctx1.createLinearGradient(0, 0, 220, 60);
+          g.addColorStop(0, '#ff4d4d');
+          g.addColorStop(1, '#10b981');
+          ctx1.fillStyle = g;
+          ctx1.fillRect(0, 0, 220, 60);
+          ctx1.fillStyle = '#0f172a';
+          ctx1.font = '18px Arial';
+          ctx1.fillText('BrowserScan Idempotency Test', 8, 36);
+
+          const url1 = c1.toDataURL();
+          const imgData1 = ctx1.getImageData(0, 0, 220, 60).data;
+
+          const img = new Image();
+          await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = () => reject(new Error('Image decode failed'));
+            img.src = url1;
+          });
+
+          const c2 = document.createElement('canvas');
+          c2.width = 220;
+          c2.height = 60;
+          const ctx2 = c2.getContext('2d');
+          ctx2.drawImage(img, 0, 0);
+          const url2 = c2.toDataURL();
+          const imgData2 = ctx2.getImageData(0, 0, 220, 60).data;
+
+          let pixelExact = imgData1.length === imgData2.length;
+          if (pixelExact) {
+            for (let i = 0; i < imgData1.length; i++) {
+              if (imgData1[i] !== imgData2[i]) {
+                pixelExact = false;
+                break;
+              }
+            }
+          }
+          results.checks.canvasIdempotentRedrawAndParity = url1 === url2 && pixelExact;
+        } catch (err) {
+          results.checks.canvasIdempotentRedrawAndParity = false;
+          results.errors.push('canvasIdempotent: ' + err.message);
+        }
+
         // 5. TextMetrics native prototype integrity
         safe('textMetricsNativeStealth', () => {
           const c = document.createElement('canvas');

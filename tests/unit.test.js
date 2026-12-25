@@ -387,7 +387,7 @@ test('Canvas edge-aware perturbation preserves solid fills & tiny probes, alters
       const deterministic = read1.every((v, i) => v === read2[i]);
       const liveCanvasUntouched = origCopy.every((v, i) => v === complex._imgData.data[i]);
 
-      return { solidUnchanged, diffs, maxDelta, deterministic, liveCanvasUntouched, sig: read1.slice(0, 2000).join(',') };
+      return { solidUnchanged, diffs, maxDelta, deterministic, liveCanvasUntouched, sig: read1.join(',') };
     })();
   `;
 

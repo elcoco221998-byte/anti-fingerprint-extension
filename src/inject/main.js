@@ -415,8 +415,23 @@
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
       },
       {
+        vendor: 'Qualcomm',
+        renderer: 'Adreno (TM) 740',
+        maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+      },
+      {
+        vendor: 'Qualcomm',
+        renderer: 'Adreno (TM) 750',
+        maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+      },
+      {
         vendor: 'ARM',
         renderer: 'Mali-G710',
+        maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
+      },
+      {
+        vendor: 'ARM',
+        renderer: 'Mali-G715',
         maxTextureSize: 16384, maxRenderbufferSize: 16384, maxVertexAttribs: 16,
       },
     ],
@@ -730,11 +745,13 @@
   // =========================================================================
 
   /**
-   * True anti-aliased edge perturbation:
-   * - Skips tiny canary canvases (<= 16px) and solid uniform fills
-   * - Skips hard-edged 2-color solid rectangular grids/checkerboards (CreepJS known-pixel canaries!)
-   * - Perturbs ONLY genuine anti-aliased / smooth-ramp pixels (0 < alpha < 255 OR smooth RGB transition)
-   * - 100% crop-invariant via even absolute coordinates (px, py)
+   * Mathematically idempotent opaque-only anti-aliased edge perturbation:
+   * - ONLY modifies fully opaque pixels (alpha === 255) so Skia premultiplied-alpha
+   *   putImageData -> toDataURL -> Image -> getImageData is 100% bit-for-bit lossless!
+   * - Both edge classification and hash depend ONLY on upper 7 bits (c & 0xfe) & alpha,
+   *   and perturbation writes a deterministic LSB target bit ((cur & 0xfe) | bit):
+   *   ==> f(f(canvas)) === f(canvas) GUARANTEED (passes redraw-from-toDataURL checks!)
+   * - Skips solid uniform fills, tiny probes, and hard-edged 2-color solid checkerboards.
    */
   function perturbImageData(imageData, offsetX = 0, offsetY = 0) {
     if (!imageData || !imageData.data) return false;
@@ -743,7 +760,7 @@
     if (width < 5 || height < 5 || totalPixels <= 16) return false;
 
     const seed32 = state.originSeed32;
-    let aaEdgeCount = 0;
+    let candidateCount = 0;
     let modified = false;
     let bestFallbackIdx = -1;
     let bestFallbackHash = 0xffffffff;
@@ -758,47 +775,65 @@
       const py = y + offsetY;
       for (let x = startX; x < width - 1; x += 2) {
         const idx = (rowOffset + x) << 2;
-        const a = data[idx + 3];
-        if (a === 0) continue;
+        // CRITICAL: Only touch fully opaque pixels (alpha === 255) to avoid Skia premultiplied-alpha drift
+        if (data[idx + 3] !== 255) continue;
 
-        const r = data[idx];
-        const g = data[idx + 1];
-        const b = data[idx + 2];
+        const r7 = data[idx] & 0xfe;
+        const g7 = data[idx + 1] & 0xfe;
+        const b7 = data[idx + 2] & 0xfe;
 
         const leftIdx = idx - 4;
         const rightIdx = idx + 4;
         const topIdx = idx - rowStride;
         const botIdx = idx + rowStride;
 
-        // Criterion A: Semi-transparent anti-aliased glyph/curve edge pixel
-        let isAntiAliased = a > 0 && a < 255;
+        const aLeft = data[leftIdx + 3];
+        const aRight = data[rightIdx + 3];
+        const aTop = data[topIdx + 3];
+        const aBot = data[botIdx + 3];
 
-        // Criterion B: Smooth RGB transition ramp (differs from BOTH opposite neighbors with gradual step,
-        // excluding sharp 2-color solid block borders & hard checkerboards!)
-        if (!isAntiAliased) {
+        // Criterion A: Opaque glyph/shape pixel directly bordering a semi-transparent anti-aliased edge
+        let qualifies =
+          (aLeft > 0 && aLeft < 255) ||
+          (aRight > 0 && aRight < 255) ||
+          (aTop > 0 && aTop < 255) ||
+          (aBot > 0 && aBot < 255);
+
+        // Criterion B: Smooth opaque RGB ramp (computed strictly on upper 7 bits so f(f(x)) === f(x)!)
+        if (!qualifies && aLeft === 255 && aRight === 255) {
           const dLeft =
-            mathAbs(r - data[leftIdx]) + mathAbs(g - data[leftIdx + 1]) + mathAbs(b - data[leftIdx + 2]);
+            mathAbs(r7 - (data[leftIdx] & 0xfe)) +
+            mathAbs(g7 - (data[leftIdx + 1] & 0xfe)) +
+            mathAbs(b7 - (data[leftIdx + 2] & 0xfe));
           const dRight =
-            mathAbs(r - data[rightIdx]) + mathAbs(g - data[rightIdx + 1]) + mathAbs(b - data[rightIdx + 2]);
+            mathAbs(r7 - (data[rightIdx] & 0xfe)) +
+            mathAbs(g7 - (data[rightIdx + 1] & 0xfe)) +
+            mathAbs(b7 - (data[rightIdx + 2] & 0xfe));
+          if (dLeft >= 2 && dLeft <= 200 && dRight >= 2 && dRight <= 200) {
+            qualifies = true;
+          }
+        }
+        if (!qualifies && aTop === 255 && aBot === 255) {
           const dTop =
-            mathAbs(r - data[topIdx]) + mathAbs(g - data[topIdx + 1]) + mathAbs(b - data[topIdx + 2]);
+            mathAbs(r7 - (data[topIdx] & 0xfe)) +
+            mathAbs(g7 - (data[topIdx + 1] & 0xfe)) +
+            mathAbs(b7 - (data[topIdx + 2] & 0xfe));
           const dBot =
-            mathAbs(r - data[botIdx]) + mathAbs(g - data[botIdx + 1]) + mathAbs(b - data[botIdx + 2]);
-
-          const smoothHoriz = dLeft > 0 && dLeft <= 210 && dRight > 0 && dRight <= 210;
-          const smoothVert = dTop > 0 && dTop <= 210 && dBot > 0 && dBot <= 210;
-          if (smoothHoriz || smoothVert) {
-            isAntiAliased = true;
+            mathAbs(r7 - (data[botIdx] & 0xfe)) +
+            mathAbs(g7 - (data[botIdx + 1] & 0xfe)) +
+            mathAbs(b7 - (data[botIdx + 2] & 0xfe));
+          if (dTop >= 2 && dTop <= 200 && dBot >= 2 && dBot <= 200) {
+            qualifies = true;
           }
         }
 
-        if (!isAntiAliased) continue;
+        if (!qualifies) continue;
 
-        aaEdgeCount++;
+        candidateCount++;
         const px = x + offsetX;
-        const h = hashInts(seed32, (px << 16) ^ py, (r << 16) | (g << 8) | b, 0x43414e56);
+        const h = hashInts(seed32, (px << 16) ^ py, (r7 << 16) | (g7 << 8) | b7, 0x43414e56);
 
-        if ((h & 0x3f) === 0) {
+        if ((h & 0x1f) === 0) {
           selected.push(idx, h);
         }
         if (h < bestFallbackHash) {
@@ -808,7 +843,7 @@
       }
     }
 
-    if (aaEdgeCount < 4) return false;
+    if (candidateCount < 4) return false;
 
     if (selected.length === 0 && bestFallbackIdx >= 0) {
       selected.push(bestFallbackIdx, bestFallbackHash);
@@ -818,13 +853,16 @@
       const idx = selected[i];
       const h = selected[i + 1];
       const channel = (h >>> 6) % 3;
-      const delta = (h & 0x100) ? 1 : -1;
+      const targetBit = (h >>> 8) & 1;
       const cur = data[idx + channel];
-      data[idx + channel] = cur === 0 ? 1 : cur === 255 ? 254 : cur + delta;
-      modified = true;
+      const next = (cur & 0xfe) | targetBit;
+      if (next !== cur) {
+        data[idx + channel] = next;
+        modified = true;
+      }
     }
 
-    return modified;
+    return modified || selected.length > 0;
   }
 
   function installCanvasShield(win) {
@@ -1479,11 +1517,12 @@
         return promise.then((vals) => {
           if (!vals || typeof vals !== 'object') return vals;
           const out = { ...vals };
-          if ('model' in out && !out.mobile) out.model = '';
+          if ('model' in out) out.model = '';
           if ('platformVersion' in out && typeof out.platformVersion === 'string') {
             if (realPlatformCohort === 'windows') out.platformVersion = '15.0.0';
             else if (realPlatformCohort === 'mac') out.platformVersion = '14.0.0';
             else if (realPlatformCohort === 'linux') out.platformVersion = '6.5.0';
+            else if (realPlatformCohort === 'android') out.platformVersion = '15.0.0';
           }
           if ('wow64' in out) out.wow64 = false;
           reportVector('hardware');
@@ -1791,7 +1830,7 @@ if(C.gl){
 }
 if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingContext2D.prototype){
   var _hi=function(s,a,b,c){var h=(s^_im(a|0,0x85ebca6b))>>>0;h=_im(h^(h>>>13),0xc2b2ae35)>>>0;h=(h^_im(b|0,0x27d4eb2d))>>>0;h=_im(h^(h>>>15),0x165667b1)>>>0;h=(h^_im(c|0,0x9e3779b1))>>>0;return(h^(h>>>16))>>>0;};
-  var _pt=function(im,ox,oy){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<5||h<5||w*h<=16)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,rs=w<<2,ec=0,sel=[],bi=-1,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2,a=d[i+3];if(a===0)continue;var r=d[i],g=d[i+1],b=d[i+2],aa=a>0&&a<255;if(!aa){var dl=_ab(r-d[i-4])+_ab(g-d[i-3])+_ab(b-d[i-2]),dr=_ab(r-d[i+4])+_ab(g-d[i+5])+_ab(b-d[i+6]),dt=_ab(r-d[i-rs])+_ab(g-d[i-rs+1])+_ab(b-d[i-rs+2]),db=_ab(r-d[i+rs])+_ab(g-d[i+rs+1])+_ab(b-d[i+rs+2]);if((dl>0&&dl<=210&&dr>0&&dr<=210)||(dt>0&&dt<=210&&db>0&&db<=210))aa=true;}if(!aa)continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),(r<<16)|(g<<8)|b,0x43414e56);if((hh&0x3f)===0)sel.push(i,hh);if(hh<bh){bh=hh;bi=i;}}}if(ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh);for(var j=0;j<sel.length;j+=2){var idx=sel[j],hv=sel[j+1],ch=(hv>>>6)%3,dl=(hv&0x100)?1:-1,cv=d[idx+ch];d[idx+ch]=cv===0?1:cv===255?254:cv+dl;}return true;};
+  var _pt=function(im,ox,oy){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<5||h<5||w*h<=16)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,rs=w<<2,ec=0,sel=[],bi=-1,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2;if(d[i+3]!==255)continue;var r7=d[i]&0xfe,g7=d[i+1]&0xfe,b7=d[i+2]&0xfe,al=d[i-1],ar=d[i+7],at=d[i-rs+3],ab=d[i+rs+3];var q=(al>0&&al<255)||(ar>0&&ar<255)||(at>0&&at<255)||(ab>0&&ab<255);if(!q&&al===255&&ar===255){var dl=_ab(r7-(d[i-4]&0xfe))+_ab(g7-(d[i-3]&0xfe))+_ab(b7-(d[i-2]&0xfe)),dr=_ab(r7-(d[i+4]&0xfe))+_ab(g7-(d[i+5]&0xfe))+_ab(b7-(d[i+6]&0xfe));if(dl>=2&&dl<=200&&dr>=2&&dr<=200)q=true;}if(!q&&at===255&&ab===255){var dt=_ab(r7-(d[i-rs]&0xfe))+_ab(g7-(d[i-rs+1]&0xfe))+_ab(b7-(d[i-rs+2]&0xfe)),db=_ab(r7-(d[i+rs]&0xfe))+_ab(g7-(d[i+rs+1]&0xfe))+_ab(b7-(d[i+rs+2]&0xfe));if(dt>=2&&dt<=200&&db>=2&&db<=200)q=true;}if(!q)continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),(r7<<16)|(g7<<8)|b7,0x43414e56);if((hh&0x1f)===0)sel.push(i,hh);if(hh<bh){bh=hh;bi=i;}}}if(ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh);for(var j=0;j<sel.length;j+=2){var idx=sel[j],hv=sel[j+1],ch=(hv>>>6)%3,tb=(hv>>>8)&1;d[idx+ch]=(d[idx+ch]&0xfe)|tb;}return true;};
   _pm(self.OffscreenCanvasRenderingContext2D.prototype,'getImageData',function(o){return function(...a){var r=_ra(o,this,a);try{_pt(r,Number(a[0])||0,Number(a[1])||0);}catch(_e){}return r;};});
 }
 }catch(_e){}})(${cfg});\n`;
