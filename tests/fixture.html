@@ -494,7 +494,54 @@
             const obUrl = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(ob); });
             return obUrl === u1;
           }
-          results.checks.browserscanTextAndGeoFullAudit = (await checkBsScene(drawBsText)) && (await checkBsScene(drawBsGeo));
+          // Exact BrowserScan x0(): text covered by solid #f60 fillRect MUST equal plain #f60 fillRect
+          const x1 = document.createElement('canvas'); x1.width = 240; x1.height = 60;
+          const x1c = x1.getContext('2d'); x1c.fillStyle = '#f60'; x1c.fillRect(0, 0, 240, 60);
+          const x2 = document.createElement('canvas'); x2.width = 240; x2.height = 60;
+          const x2c = x2.getContext('2d'); drawBsText(x2, x2c); x2c.fillStyle = '#f60'; x2c.fillRect(0, 0, 240, 60);
+          const x0Ok = x1.toDataURL() === x2.toDataURL();
+
+          // Exact BrowserScan n0(): 21x120 #66666666 + 8pt Times New Roman "H" -> 0 diffs on reload & 0 background noise
+          const n1 = document.createElement('canvas'); n1.width = 21; n1.height = 120;
+          const n1c = n1.getContext('2d'); n1c.fillStyle = '#66666666'; n1c.fillRect(0, 0, 21, 120);
+          n1c.font = '8pt "Times New Roman"'; n1c.fillText('H', 6, 14);
+          const nUrl = n1.toDataURL();
+          const nImg = new Image();
+          await new Promise((res, rej) => { nImg.onload = res; nImg.onerror = rej; nImg.src = nUrl; });
+          const n2 = document.createElement('canvas'); n2.width = 21; n2.height = 120;
+          const n2c = n2.getContext('2d'); n2c.drawImage(nImg, 0, 0);
+          const nd1 = n1c.getImageData(0, 0, 21, 120).data;
+          const nd2 = n2c.getImageData(0, 0, 21, 120).data;
+          let n0Ok = true;
+          for (let i = 0; i < nd1.length; i++) if (nd1[i] !== nd2[i]) { n0Ok = false; break; }
+
+          // Exact BrowserScan Z(): 41x41 WebGL red triangle (vec4(1,0,0,1)) -> R === A on EVERY pixel!
+          let zOk = true;
+          const zc = document.createElement('canvas'); zc.width = 41; zc.height = 41;
+          const zgl = zc.getContext('webgl2') || zc.getContext('webgl');
+          if (zgl) {
+            const vs = 'attribute vec2 attrVertex; void main () {gl_Position = vec4(attrVertex,0,1);}';
+            const fs = 'void main() {gl_FragColor = vec4(1,0,0,1);}';
+            const buf = zgl.createBuffer();
+            zgl.bindBuffer(zgl.ARRAY_BUFFER, buf);
+            zgl.bufferData(zgl.ARRAY_BUFFER, new Float32Array([0, 1, -1, -1, 1, -1]), zgl.STATIC_DRAW);
+            const prog = zgl.createProgram();
+            const s1 = zgl.createShader(zgl.VERTEX_SHADER); zgl.shaderSource(s1, vs); zgl.compileShader(s1);
+            const s2 = zgl.createShader(zgl.FRAGMENT_SHADER); zgl.shaderSource(s2, fs); zgl.compileShader(s2);
+            zgl.attachShader(prog, s1); zgl.attachShader(prog, s2); zgl.linkProgram(prog); zgl.useProgram(prog);
+            const loc = zgl.getAttribLocation(prog, 'attrVertex');
+            zgl.enableVertexAttribArray(loc);
+            zgl.vertexAttribPointer(loc, 2, zgl.FLOAT, false, 0, 0);
+            zgl.drawArrays(zgl.TRIANGLES, 0, 3);
+            const zpx = new Uint8Array(zgl.drawingBufferWidth * zgl.drawingBufferHeight * 4);
+            zgl.readPixels(0, 0, zgl.drawingBufferWidth, zgl.drawingBufferHeight, zgl.RGBA, zgl.UNSIGNED_BYTE, zpx);
+            for (let i = 0; i < zpx.length; i += 4) {
+              if (zpx[i] !== zpx[i + 3]) { zOk = false; break; }
+            }
+          }
+
+          results.checks.browserscanTextAndGeoFullAudit =
+            (await checkBsScene(drawBsText)) && (await checkBsScene(drawBsGeo)) && x0Ok && n0Ok && zOk;
         } catch (err) {
           results.checks.browserscanTextAndGeoFullAudit = false;
           results.errors.push('browserscanTextAndGeoFullAudit: ' + err.message);

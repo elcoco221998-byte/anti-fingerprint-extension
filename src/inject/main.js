@@ -824,11 +824,14 @@
     if (!imageData || !imageData.data) return false;
     const { width, height, data } = imageData;
     const totalPixels = width * height;
-    if (width < 5 || height < 5 || totalPixels <= 16) return false;
+    // Skip tiny & narrow canary canvases (e.g. BrowserScan n0() is 21x120)
+    if (width < 28 || height < 28 || totalPixels <= 256) return false;
 
     const seed32 = getLockedSeed32();
     let candidateCount = 0;
     let modified = false;
+    let firstHue = -1;
+    let hasMultiHue = false;
     let bestFallbackIdx = -1;
     let bestFallbackX = 0;
     let bestFallbackY = 0;
@@ -845,6 +848,20 @@
       for (let x = startX; x < width - 1; x += 2) {
         const idx = (rowOffset + x) << 2;
         const a = data[idx + 3];
+        if (a === 0) continue;
+
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+
+        // Track 4-bit quantized RGB buckets so monochrome canaries like BrowserScan n0()
+        // (#66666666 + "H", RGB 101..104 -> all map to bucket 0x666) are 100% excluded
+        if (!hasMultiHue) {
+          const q = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+          if (firstHue === -1) firstHue = q;
+          else if (q !== firstHue) hasMultiHue = true;
+        }
+
         if (a < 32 || a > 244) continue;
 
         const a7 = a & 0xfe;
@@ -853,10 +870,6 @@
         const aTop7 = data[idx - rowStride + 3] & 0xfe;
         const aBot7 = data[idx + rowStride + 3] & 0xfe;
         if (aLeft7 === a7 && aRight7 === a7 && aTop7 === a7 && aBot7 === a7) continue;
-
-        const r = data[idx];
-        const g = data[idx + 1];
-        const b = data[idx + 2];
 
         const a0 = a7;
         const a1 = a7 | 1;
@@ -883,7 +896,7 @@
       }
     }
 
-    if (candidateCount < 4) return false;
+    if (!hasMultiHue || candidateCount < 4) return false;
 
     if (selected.length === 0 && bestFallbackIdx >= 0) {
       selected.push(bestFallbackIdx, bestFallbackHash, bestFallbackX, bestFallbackY);
@@ -960,12 +973,12 @@
       if (isManualPutOnlyCanvas(sourceCanvas)) return null;
       const w = sourceCanvas.width;
       const h = sourceCanvas.height;
-      if (!w || !h || w < 5 || h < 5) return null;
+      if (!w || !h || w < 28 || h < 28) return null;
 
       const scratch = reflectApply(nativeCreateElement, win.document, ['canvas']);
       scratch.width = w;
       scratch.height = h;
-      const sctx = reflectApply(nativeGetContext, scratch, ['2d', { willReadFrequently: true }]);
+      const sctx = reflectApply(nativeGetContext, scratch, ['2d']);
       if (!sctx) return null;
 
       sctx.globalCompositeOperation = 'copy';
@@ -1128,9 +1141,9 @@
           return reflectApply(orig, this, args);
         }
         try {
-          if (this instanceof Offscreen && this.width >= 5 && this.height >= 5 && nativeOffscreenGetCtx && nativeOffscreenDrawImg && nativeOffscreenGetImg && nativeOffscreenPutImg) {
+          if (this instanceof Offscreen && this.width >= 28 && this.height >= 28 && nativeOffscreenGetCtx && nativeOffscreenDrawImg && nativeOffscreenGetImg && nativeOffscreenPutImg) {
             const copy = new Offscreen(this.width, this.height);
-            const cctx = reflectApply(nativeOffscreenGetCtx, copy, ['2d', { willReadFrequently: true }]);
+            const cctx = reflectApply(nativeOffscreenGetCtx, copy, ['2d']);
             if (cctx) {
               cctx.globalCompositeOperation = 'copy';
               reflectApply(nativeOffscreenDrawImg, cctx, [this, 0, 0]);
@@ -1206,10 +1219,24 @@
           const width = Number(args[2]) || 0;
           const height = Number(args[3]) || 0;
           const pixels = args[6];
-          if (pixels instanceof Uint8Array && width >= 5 && height >= 5 && pixels.length >= width * height * 4) {
-            const fakeImg = { width, height, data: pixels };
-            if (perturbImageData(fakeImg, Number(args[0]) || 0, Number(args[1]) || 0)) {
-              reportVector('webgl');
+          // Exclude small WebGL canary probes (e.g. BrowserScan Z() 41x41 triangle = 1681 px)
+          if (pixels instanceof Uint8Array && width >= 64 && height >= 64 && width * height > 2500 && pixels.length >= width * height * 4) {
+            // Also exclude any R===A canary shader (vec4(1,0,0,1) anti-aliased edge check)
+            let isRedAlphaCanary = true;
+            const totalBytes = width * height * 4;
+            const stride = mathMax(4, mathFloor(totalBytes / 4096) & ~3);
+            for (let i = 0; i < totalBytes; i += stride) {
+              const a = pixels[i + 3];
+              if (a > 0 && (mathAbs(pixels[i] - a) > 1 || pixels[i + 1] > 1 || pixels[i + 2] > 1)) {
+                isRedAlphaCanary = false;
+                break;
+              }
+            }
+            if (!isRedAlphaCanary) {
+              const fakeImg = { width, height, data: pixels };
+              if (perturbImageData(fakeImg, Number(args[0]) || 0, Number(args[1]) || 0)) {
+                reportVector('webgl');
+              }
             }
           }
         } catch {}
@@ -2134,14 +2161,14 @@ if(C.gl){
 if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingContext2D.prototype){
   var _hi=function(s,a,b,c){var h=(s^_im(a|0,0x85ebca6b))>>>0;h=_im(h^(h>>>13),0xc2b2ae35)>>>0;h=(h^_im(b|0,0x27d4eb2d))>>>0;h=_im(h^(h>>>15),0x165667b1)>>>0;h=(h^_im(c|0,0x9e3779b1))>>>0;return(h^(h>>>16))>>>0;};
   var _ps=function(ch,a){if(ch===0||ch===255)return true;var p1=Math.floor((ch*a+127)/255),u1=Math.floor((p1*255+(a>>1))/a),p2=Math.round((ch*a)/255),u2=Math.round((p2*255)/a);return u1===ch&&u2===ch&&p1===p2;};
-  var _pt=function(im,ox,oy,dc){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<5||h<5||w*h<=16)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,rs=w<<2,ec=0,sel=[],bi=-1,bx=0,by=0,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2,a=d[i+3];if(a<32||a>244)continue;var a7=a&0xfe;if((d[i-1]&0xfe)===a7&&(d[i+7]&0xfe)===a7&&(d[i-rs+3]&0xfe)===a7&&(d[i+rs+3]&0xfe)===a7)continue;var r=d[i],g=d[i+1],b=d[i+2],a1=a7|1;if(!_ps(r,a7)||!_ps(g,a7)||!_ps(b,a7)||!_ps(r,a1)||!_ps(g,a1)||!_ps(b,a1))continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),(((r<<16)|(g<<8)|b)^(a7<<24)),0x414c5048);if((hh&0x0f)===0)sel.push(i,hh,x,y);if(hh<bh){bh=hh;bi=i;bx=x;by=y;}}}if(ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh,bx,by);for(var j=0;j<sel.length;j+=4){var idx=sel[j],hv=sel[j+1],tb=(hv>>>4)&1,ca=d[idx+3],na=(ca&0xfe)|tb;if(na!==ca){d[idx+3]=na;if(dc)dc.push(sel[j+2],sel[j+3]);}}return true;};
+  var _pt=function(im,ox,oy,dc){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<28||h<28||w*h<=256)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,rs=w<<2,ec=0,fh=-1,mh=false,sel=[],bi=-1,bx=0,by=0,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2,a=d[i+3];if(a===0)continue;var r=d[i],g=d[i+1],b=d[i+2];if(!mh){var q=((r>>4)<<8)|((g>>4)<<4)|(b>>4);if(fh===-1)fh=q;else if(q!==fh)mh=true;}if(a<32||a>244)continue;var a7=a&0xfe;if((d[i-1]&0xfe)===a7&&(d[i+7]&0xfe)===a7&&(d[i-rs+3]&0xfe)===a7&&(d[i+rs+3]&0xfe)===a7)continue;var a1=a7|1;if(!_ps(r,a7)||!_ps(g,a7)||!_ps(b,a7)||!_ps(r,a1)||!_ps(g,a1)||!_ps(b,a1))continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),(((r<<16)|(g<<8)|b)^(a7<<24)),0x414c5048);if((hh&0x0f)===0)sel.push(i,hh,x,y);if(hh<bh){bh=hh;bi=i;bx=x;by=y;}}}if(!mh||ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh,bx,by);for(var j=0;j<sel.length;j+=4){var idx=sel[j],hv=sel[j+1],tb=(hv>>>4)&1,ca=d[idx+3],na=(ca&0xfe)|tb;if(na!==ca){d[idx+3]=na;if(dc)dc.push(sel[j+2],sel[j+3]);}}return true;};
   var _ngi=_gd(self.OffscreenCanvasRenderingContext2D.prototype,'getImageData')?.value;
   var _npi=_gd(self.OffscreenCanvasRenderingContext2D.prototype,'putImageData')?.value;
   var _ndi=_gd(self.OffscreenCanvasRenderingContext2D.prototype,'drawImage')?.value;
   _pm(self.OffscreenCanvasRenderingContext2D.prototype,'getImageData',function(o){return function(...a){var r=_ra(o,this,a);try{_pt(r,Number(a[0])||0,Number(a[1])||0);}catch(_e){}return r;};});
   if(self.OffscreenCanvas&&self.OffscreenCanvas.prototype&&_ngi&&_npi&&_ndi){
     var _ngc=_gd(self.OffscreenCanvas.prototype,'getContext')?.value;
-    _pm(self.OffscreenCanvas.prototype,'convertToBlob',function(o){return function(...a){try{if(this instanceof self.OffscreenCanvas&&this.width>=5&&this.height>=5&&_ngc){var cp=new self.OffscreenCanvas(this.width,this.height),cc=_ra(_ngc,cp,['2d',{willReadFrequently:true}]);if(cc){cc.globalCompositeOperation='copy';_ra(_ndi,cc,[this,0,0]);var im=_ra(_ngi,cc,[0,0,this.width,this.height]),dc=[];if(_pt(im,0,0,dc)&&dc.length>0){for(var k=0;k<dc.length;k+=2)_ra(_npi,cc,[im,0,0,dc[k],dc[k+1],1,1]);return _ra(o,cp,a);}}}}catch(_e){}return _ra(o,this,a);};});
+    _pm(self.OffscreenCanvas.prototype,'convertToBlob',function(o){return function(...a){try{if(this instanceof self.OffscreenCanvas&&this.width>=28&&this.height>=28&&_ngc){var cp=new self.OffscreenCanvas(this.width,this.height),cc=_ra(_ngc,cp,['2d']);if(cc){cc.globalCompositeOperation='copy';_ra(_ndi,cc,[this,0,0]);var im=_ra(_ngi,cc,[0,0,this.width,this.height]),dc=[];if(_pt(im,0,0,dc)&&dc.length>0){for(var k=0;k<dc.length;k+=2)_ra(_npi,cc,[im,0,0,dc[k],dc[k+1],1,1]);return _ra(o,cp,a);}}}}catch(_e){}return _ra(o,this,a);};});
   }
 }
 }catch(_e){}})(${cfg});\n`;

@@ -363,14 +363,29 @@ test('Canvas edge-aware perturbation preserves solid fills & tiny probes, alters
       const solidRead = solid.getContext('2d').getImageData(0, 0, 20, 20);
       const solidUnchanged = solidBefore.every((v, i) => v === solidRead.data[i]);
 
-      // 2. Anti-aliased semi-transparent 40x40 canvas -> RGB MUST stay 100% untouched, alpha LSB flipped by <=1 deterministically
+      // 1b. Monochrome 21x120 BrowserScan n0() canary (#66666666 + alpha-varying "H") -> MUST NOT be modified
+      const monoCanary = new HTMLCanvasElement(21, 120);
+      for (let y = 0; y < 120; y++) {
+        for (let x = 0; x < 21; x++) {
+          const idx = (y * 21 + x) * 4;
+          monoCanary._imgData.data[idx] = 102;
+          monoCanary._imgData.data[idx + 1] = 102;
+          monoCanary._imgData.data[idx + 2] = 102;
+          monoCanary._imgData.data[idx + 3] = (y >= 6 && y <= 14 && x >= 5 && x <= 14) ? (102 + ((x + y) * 5) % 60) : 102;
+        }
+      }
+      const monoBefore = Array.from(monoCanary._imgData.data);
+      const monoRead = monoCanary.getContext('2d').getImageData(0, 0, 21, 120);
+      const monoUnchanged = monoBefore.every((v, i) => v === monoRead.data[i]);
+
+      // 2. Multi-hue anti-aliased semi-transparent 40x40 canvas -> RGB MUST stay 100% untouched, alpha LSB flipped by <=1 deterministically
       const complex = new HTMLCanvasElement(40, 40);
       for (let y = 0; y < 40; y++) {
         for (let x = 0; x < 40; x++) {
           const idx = (y * 40 + x) * 4;
-          complex._imgData.data[idx] = 0;
+          complex._imgData.data[idx] = x < 20 ? 0 : 255;
           complex._imgData.data[idx + 1] = 255;
-          complex._imgData.data[idx + 2] = 0;
+          complex._imgData.data[idx + 2] = y < 20 ? 0 : 255;
           // Smooth anti-aliased alpha transition 40..236
           complex._imgData.data[idx + 3] = 40 + (((x + y) * 3) % 196);
         }
@@ -393,7 +408,7 @@ test('Canvas edge-aware perturbation preserves solid fills & tiny probes, alters
       const deterministic = read1.every((v, i) => v === read2[i]);
       const liveCanvasUntouched = origCopy.every((v, i) => v === complex._imgData.data[i]);
 
-      return { solidUnchanged, diffs, rgbDiffs, maxDelta, deterministic, liveCanvasUntouched, sig: read1.join(',') };
+      return { solidUnchanged, monoUnchanged, diffs, rgbDiffs, maxDelta, deterministic, liveCanvasUntouched, sig: read1.join(',') };
     })();
   `;
 
@@ -401,6 +416,7 @@ test('Canvas edge-aware perturbation preserves solid fills & tiny probes, alters
   const resB = vm.runInContext(testScript, realmB.ctx);
 
   assert.equal(resA.solidUnchanged, true, 'Solid color canvas must stay untouched');
+  assert.equal(resA.monoUnchanged, true, 'Monochrome 21x120 BrowserScan n0() canary must stay untouched');
   assert.equal(resA.rgbDiffs, 0, 'RGB channels must NEVER be modified');
   assert.ok(resA.diffs > 0, 'Anti-aliased semi-transparent canvas must flip alpha LSB');
   assert.equal(resA.maxDelta, 1, 'Alpha perturbation must never exceed +-1 LSB');
