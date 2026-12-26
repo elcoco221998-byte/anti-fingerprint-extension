@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "AegisFP — Anti-Fingerprint Shield",
   "short_name": "AegisFP",
-  "version": "2.7.0",
+  "version": "2.7.1",
   "description": "Protección anti-fingerprinting determinista e indetectable con perfiles de dispositivo limpio, limpieza de rastreadores, WebRTC, iframes y Workers.",
   "minimum_chrome_version": "119",
   "icons": {

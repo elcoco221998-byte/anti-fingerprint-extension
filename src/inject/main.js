@@ -804,11 +804,18 @@
 
   function isPremultSafe(ch, a) {
     if (ch === 0 || ch === 255) return true;
-    const p1 = mathFloor((ch * a + 127) / 255);
+    const prod = ch * a;
+    const p1 = mathFloor((prod + 127) / 255);
+    const p2 = mathRound(prod / 255);
+    const p3 = (prod + 128 + ((prod + 128) >> 8)) >> 8;
+    if (p1 !== p2 || p1 !== p3) return false;
     const u1 = mathFloor((p1 * 255 + (a >> 1)) / a);
-    const p2 = mathRound((ch * a) / 255);
-    const u2 = mathRound((p2 * 255) / a);
-    return u1 === ch && u2 === ch && p1 === p2;
+    const u2 = mathRound((p1 * 255) / a);
+    const sc1 = mathFloor((255 * 65536) / a);
+    const sc2 = mathRound((255 * 65536) / a);
+    const u3 = (p1 * sc1 + 32768) >> 16;
+    const u4 = (p1 * sc2 + 32768) >> 16;
+    return u1 === ch && u2 === ch && u3 === ch && u4 === ch;
   }
 
   /**
@@ -884,7 +891,7 @@
         const px = x + offsetX;
         const h = hashInts(seed32, (px << 16) ^ py, (((r << 16) | (g << 8) | b) ^ (a7 << 24)), 0x414c5048);
 
-        if ((h & 0x0f) === 0) {
+        if ((h & 0x03) === 0) {
           selected.push(idx, h, x, y);
         }
         if (h < bestFallbackHash) {
@@ -2160,8 +2167,8 @@ if(C.gl){
 }
 if(C.cv&&self.OffscreenCanvasRenderingContext2D&&self.OffscreenCanvasRenderingContext2D.prototype){
   var _hi=function(s,a,b,c){var h=(s^_im(a|0,0x85ebca6b))>>>0;h=_im(h^(h>>>13),0xc2b2ae35)>>>0;h=(h^_im(b|0,0x27d4eb2d))>>>0;h=_im(h^(h>>>15),0x165667b1)>>>0;h=(h^_im(c|0,0x9e3779b1))>>>0;return(h^(h>>>16))>>>0;};
-  var _ps=function(ch,a){if(ch===0||ch===255)return true;var p1=Math.floor((ch*a+127)/255),u1=Math.floor((p1*255+(a>>1))/a),p2=Math.round((ch*a)/255),u2=Math.round((p2*255)/a);return u1===ch&&u2===ch&&p1===p2;};
-  var _pt=function(im,ox,oy,dc){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<28||h<28||w*h<=256)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,rs=w<<2,ec=0,fh=-1,mh=false,sel=[],bi=-1,bx=0,by=0,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2,a=d[i+3];if(a===0)continue;var r=d[i],g=d[i+1],b=d[i+2];if(!mh){var q=((r>>4)<<8)|((g>>4)<<4)|(b>>4);if(fh===-1)fh=q;else if(q!==fh)mh=true;}if(a<32||a>244)continue;var a7=a&0xfe;if((d[i-1]&0xfe)===a7&&(d[i+7]&0xfe)===a7&&(d[i-rs+3]&0xfe)===a7&&(d[i+rs+3]&0xfe)===a7)continue;var a1=a7|1;if(!_ps(r,a7)||!_ps(g,a7)||!_ps(b,a7)||!_ps(r,a1)||!_ps(g,a1)||!_ps(b,a1))continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),(((r<<16)|(g<<8)|b)^(a7<<24)),0x414c5048);if((hh&0x0f)===0)sel.push(i,hh,x,y);if(hh<bh){bh=hh;bi=i;bx=x;by=y;}}}if(!mh||ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh,bx,by);for(var j=0;j<sel.length;j+=4){var idx=sel[j],hv=sel[j+1],tb=(hv>>>4)&1,ca=d[idx+3],na=(ca&0xfe)|tb;if(na!==ca){d[idx+3]=na;if(dc)dc.push(sel[j+2],sel[j+3]);}}return true;};
+  var _ps=function(ch,a){if(ch===0||ch===255)return true;var pr=ch*a,p1=Math.floor((pr+127)/255),p2=Math.round(pr/255),p3=(pr+128+((pr+128)>>8))>>8;if(p1!==p2||p1!==p3)return false;var u1=Math.floor((p1*255+(a>>1))/a),u2=Math.round((p1*255)/a),s1=Math.floor((255*65536)/a),s2=Math.round((255*65536)/a),u3=(p1*s1+32768)>>16,u4=(p1*s2+32768)>>16;return u1===ch&&u2===ch&&u3===ch&&u4===ch;};
+  var _pt=function(im,ox,oy,dc){if(!im||!im.data)return false;var w=im.width,h=im.height,d=im.data;if(w<28||h<28||w*h<=256)return false;var sy=((1+oy)&1)===0?1:2,sx=((1+ox)&1)===0?1:2,rs=w<<2,ec=0,fh=-1,mh=false,sel=[],bi=-1,bx=0,by=0,bh=0xffffffff;for(var y=sy;y<h-1;y+=2){var ro=y*w;for(var x=sx;x<w-1;x+=2){var i=(ro+x)<<2,a=d[i+3];if(a===0)continue;var r=d[i],g=d[i+1],b=d[i+2];if(!mh){var q=((r>>4)<<8)|((g>>4)<<4)|(b>>4);if(fh===-1)fh=q;else if(q!==fh)mh=true;}if(a<32||a>244)continue;var a7=a&0xfe;if((d[i-1]&0xfe)===a7&&(d[i+7]&0xfe)===a7&&(d[i-rs+3]&0xfe)===a7&&(d[i+rs+3]&0xfe)===a7)continue;var a1=a7|1;if(!_ps(r,a7)||!_ps(g,a7)||!_ps(b,a7)||!_ps(r,a1)||!_ps(g,a1)||!_ps(b,a1))continue;ec++;var hh=_hi(C.seed32,((x+ox)<<16)^(y+oy),(((r<<16)|(g<<8)|b)^(a7<<24)),0x414c5048);if((hh&0x03)===0)sel.push(i,hh,x,y);if(hh<bh){bh=hh;bi=i;bx=x;by=y;}}}if(!mh||ec<4)return false;if(!sel.length&&bi>=0)sel.push(bi,bh,bx,by);for(var j=0;j<sel.length;j+=4){var idx=sel[j],hv=sel[j+1],tb=(hv>>>4)&1,ca=d[idx+3],na=(ca&0xfe)|tb;if(na!==ca){d[idx+3]=na;if(dc)dc.push(sel[j+2],sel[j+3]);}}return true;};
   var _ngi=_gd(self.OffscreenCanvasRenderingContext2D.prototype,'getImageData')?.value;
   var _npi=_gd(self.OffscreenCanvasRenderingContext2D.prototype,'putImageData')?.value;
   var _ndi=_gd(self.OffscreenCanvasRenderingContext2D.prototype,'drawImage')?.value;
